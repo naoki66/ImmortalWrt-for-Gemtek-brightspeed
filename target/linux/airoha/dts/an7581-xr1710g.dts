@@ -13,7 +13,6 @@
 	compatible = "gemtek,xr1710g",
 		     "airoha,an7581", "airoha,en7581";
 	aliases {
-		label-mac-device = &lan_10g_eth;
 		led-boot = &led_status_red;
 		led-failsafe = &led_status_blue;
 		led-running = &led_status_green;
@@ -393,7 +392,6 @@
 			compatible = "ethernet-phy-ieee802.3-c45";
 			reg = <5>;
 			reset-gpios = <&en7581_pinctrl 46 GPIO_ACTIVE_LOW>;
-			reset-before-id-read;
 			reset-assert-us = <200000>;
 			reset-deassert-us = <200000>;
 			reset-before-id-read;
