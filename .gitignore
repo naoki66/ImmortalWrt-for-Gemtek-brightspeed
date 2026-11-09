@@ -49,3 +49,7 @@ git-src
 /diagnostics/
 /bugreport-xr1710g-cpu1-bit63/
 *.zip
+docs/xr1710g-cpu1-bit63-investigation.md
+.gitignore
+docs/xr1710g-npu-enabled-uplink-20261108.md
+docs/xr1710g-npu-speedtest-investigation-20261108.md
