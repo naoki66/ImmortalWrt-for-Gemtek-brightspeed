@@ -1,0 +1,25 @@
+From: naoki66 <naoki66@qq.com>
+Subject: [PATCH] argon: load the luci-app-naoki66-ota login notice on every page
+
+luci-app-naoki66-ota ships view/naoki66_ota/notice.js, which asks the rpcd
+backend whether a newer image exists for the current device and shows a
+modal once per login session. page_scripts.ut is the one place Argon runs
+on every authenticated admin page after the app shell is up, and it
+already loads LuCI modules this way, so hook the notice in there.
+
+The rejection is swallowed on purpose: the module does not exist when the
+app is not installed, and this must never break the theme.
+---
+diff --git a/ucode/template/themes/argon/page_scripts.ut b/ucode/template/themes/argon/page_scripts.ut
+--- a/ucode/template/themes/argon/page_scripts.ut
++++ b/ucode/template/themes/argon/page_scripts.ut
+@@ -6,7 +6,9 @@
+ {% if (!is_login): %}
+ <script type="text/javascript">L.require('menu-argon')</script>
+ <script type="text/javascript">
+ 	L.require('argon-appearance');
++	// luci-app-naoki66-ota: check for a newer firmware once per login session
++	L.require('view.naoki66_ota.notice').catch(function() {});
+ 	if ([ 'admin-status', 'admin-status-overview' ].includes(document.body.dataset.page))
+ 		L.require('argon-overview');
+ 	if (document.body.dataset.page === 'admin-system-admin-sshkeys')
