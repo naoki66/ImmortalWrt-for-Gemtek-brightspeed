@@ -34,7 +34,16 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  		u32 val[3];
 --- a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
 +++ b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
-@@ -167,11 +167,14 @@ static int airoha_ppe_debugfs_foe_show(struct seq_file *m, void *private,
+@@ -38,6 +38,8 @@ static void airoha_debugfs_ppe_print_tuple(struct seq_file *m,
+ }
+ 
++static bool airoha_ppe_flow_stats_available(struct airoha_ppe *ppe);
++
+ static int airoha_ppe_debugfs_foe_show(struct seq_file *m, void *private,
+ 				       bool bind)
+ {
+ 	static const char *const ppe_type_str[] = {
+@@ -167,11 +169,14 @@ static int airoha_ppe_debugfs_foe_show(struct seq_file *m, void *private,
  		*((__be32 *)h_source) = cpu_to_be32(l2->src_mac_hi);
  
  		seq_printf(m, " eth=%pM->%pM etype=%04x data=%08x"
@@ -53,7 +62,7 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  	}
  
  	return 0;
-@@ -225,6 +228,23 @@ static int airoha_ppe_debugfs_config_show(struct seq_file *m, void *private)
+@@ -225,6 +230,23 @@ static int airoha_ppe_debugfs_config_show(struct seq_file *m, void *private)
  }
  DEFINE_SHOW_ATTRIBUTE(airoha_ppe_debugfs_config);
  
@@ -77,7 +86,7 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  static int airoha_ppe_debugfs_summary_show(struct seq_file *m, void *private)
  {
  	static const char *const ppe_type_str[] = {
-@@ -256,11 +276,16 @@ static int airoha_ppe_debugfs_summary_show(struct seq_file *m, void *private)
+@@ -256,11 +278,16 @@ static int airoha_ppe_debugfs_summary_show(struct seq_file *m, void *private)
  	u32 entry_bound[ARRAY_SIZE(ppe_type_str)] = {};
  	struct airoha_ppe *ppe = m->private;
  	struct airoha_eth *eth = ppe->eth;
@@ -96,7 +105,7 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  	total = airoha_ppe_get_total_num_entries(ppe);
  	for (i = 0; i < total; i++) {
  		struct airoha_foe_stats64 stats = {};
-@@ -294,6 +319,12 @@ static int airoha_ppe_debugfs_summary_show(struct seq_file *m, void *private)
+@@ -294,6 +321,12 @@ static int airoha_ppe_debugfs_summary_show(struct seq_file *m, void *private)
  	for (i = 0; i < ARRAY_SIZE(ppe_type_str); i++) {
  		if (!ppe_type_str[i])
  			continue;
