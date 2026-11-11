@@ -324,8 +324,7 @@
 
 &gdm1 {
 	status = "okay";
-	nvmem-cells = <&lan_mac 4>;
-	nvmem-cell-names = "mac-address";
+	/* CPU MAC comes from the bootloader (LAN base + 4). */
 	openwrt,netdev-name = "cpu";
 };
 &gdm2 {
@@ -333,8 +332,6 @@
 	managed = "in-band-status";
 	phy-handle = <&phy8>;
 	phy-mode = "usxgmii";
-	nvmem-cells = <&wan_mac 0>;
-	nvmem-cell-names = "mac-address";
 	openwrt,netdev-name = "wan";
 };
 &eth_pcs {
@@ -345,8 +342,6 @@
 	managed = "in-band-status";
 	phy-handle = <&phy5>;
 	phy-mode = "usxgmii";
-	nvmem-cells = <&lan_mac 0>;
-	nvmem-cell-names = "mac-address";
 	openwrt,netdev-name = "lan2";
 };
 &switch {
