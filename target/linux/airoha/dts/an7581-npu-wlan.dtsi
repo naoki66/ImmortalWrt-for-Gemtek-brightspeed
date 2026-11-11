@@ -32,6 +32,12 @@
 	};
 };
 
+&npu_dma {
+	/* mt76 allocates its NPU rings, HW-RRO ba_bitmap/addr_elem/msdu_pg/session
+	 * buffers and TXD buffers from here. (~10.7 MiB with MT7996). */
+	size = <0x0 0x1000000>;
+};
+
 &npu {
 	memory-region = <&npu_binary>, <&npu_pkt>, <&npu_txpkt>,
 			<&npu_txbufid>, <&npu_ba>, <&npu_dma>;
