@@ -164,7 +164,14 @@
 		partition@600000 {
 			label = "chainloader";
 			reg = <0x00600000 0x00100000>;
-			read-only;
+			/*
+			 * The 1 MiB chainloader slot.  Intentionally NOT marked
+			 * read-only so the OpenWrt U-Boot chainloader can be
+			 * rewritten from Linux, e.g.
+			 *   mtd write chainload-uboot.itb chainloader
+			 * The stock bootloader in the first 2 MiB stays untouched.
+			 * Re-add "read-only;" here if the slot should be locked down.
+			 */
 		};
 		partition@700000 {
 			label = "ubi";
