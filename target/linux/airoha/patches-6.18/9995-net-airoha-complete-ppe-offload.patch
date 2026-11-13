@@ -247,7 +247,7 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  	      FIELD_PREP(AIROHA_FOE_IB1_BIND_PPPOE, data->pppoe.num) |
  	      AIROHA_FOE_IB1_BIND_TTL;
  	hwe->ib1 = val;
-@@ -976,17 +1055,92 @@
+@@ -976,17 +1055,97 @@
  	}
  }
  
@@ -310,7 +310,9 @@ Signed-off-by: naoki66 <naoki66@qq.com>
 +	u16 outer, inner, vlan1, vlan2;
 +	bool l2b;
 +
-+	if (FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, hwe->ib1) !=
++	if (FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, hwe->ib1) !=
++	    AIROHA_FOE_STATE_BIND ||
++	    FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, hwe->ib1) !=
 +	    PPE_PKT_TYPE_BRIDGE)
 +		return false;
 +
@@ -328,25 +330,36 @@ Signed-off-by: naoki66 <naoki66@qq.com>
 +	vlan1 = airoha_ppe_mc_vlan(hwe, l2b, 0) & VLAN_VID_MASK;
 +	vlan2 = airoha_ppe_mc_vlan(hwe, l2b, 1) & VLAN_VID_MASK;
 +
-+	/* Untagged video services carry no tag in the FOE even when the
-+	 * bridge is VLAN aware, so such an entry always matches.
++	/* Legacy group-only diagnostics can omit the VLAN. Changes to an
++	 * existing flow must match the learned ingress and its egress tags.
++	 * The non-native layout does not expose a reliable ingress VID.
 +	 */
-+	if (!vlan1 && !vlan2)
++	if (!info->orig_dev && !info->vlan_tag_num)
 +		return true;
-+
-+	if (!info->vlan_tag_num)
-+		return false;
 +
 +	outer = info->outer_tci & VLAN_VID_MASK;
 +	inner = info->inner_tci & VLAN_VID_MASK;
-+	if (inner)
-+		return vlan1 == outer && vlan2 == inner;
++	if (info->orig_dev && (!l2b ||
++	    (hwe->l2b.ingress_vlan & VLAN_VID_MASK) != outer))
++		return false;
 +
-+	return vlan1 == outer || vlan2 == outer;
++	if (!info->vlan_tag_num)
++		return !vlan1 && !vlan2;
++	if (info->vlan_tag_num == 1)
++		return vlan1 == outer && !vlan2;
++	return info->vlan_tag_num == 2 && vlan1 == outer && vlan2 == inner;
  }
  
  static struct airoha_foe_entry *
-@@ -1001,7 +1155,7 @@
+@@ -995,6 +1154,7 @@
+ 				  u32 foe_index, u32 *hash)
+ {
+ 	u32 total = airoha_ppe_get_total_num_entries(ppe);
++	struct airoha_foe_entry *found = NULL;
+ 	u32 i;
+ 
+ 	if (foe_index < total) {
+@@ -1001,7 +1161,7 @@
  		struct airoha_foe_entry *hwe;
  
  		hwe = airoha_ppe_foe_get_entry_locked(ppe, foe_index);
@@ -355,22 +368,32 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  			*hash = foe_index;
  			return hwe;
  		}
-@@ -1013,7 +1167,7 @@
+@@ -1013,11 +1173,15 @@
  		if (i == foe_index)
  			continue;
  		hwe = airoha_ppe_foe_get_entry_locked(ppe, i);
 -		if (hwe && airoha_ppe_mc_match(hwe, info)) {
-+		if (hwe && airoha_ppe_mc_match(ppe, hwe, info)) {
++		if (!hwe)
++			return ERR_PTR(-ETIMEDOUT);
++		if (airoha_ppe_mc_match(ppe, hwe, info)) {
++			if (found)
++				return ERR_PTR(-ENOTUNIQ);
  			*hash = i;
- 			return hwe;
+-			return hwe;
++			found = hwe;
  		}
-@@ -1026,14 +1180,17 @@
+ 	}
+ 
+-	return NULL;
++	return found;
+ }
+@@ -1026,17 +1190,47 @@
  				 struct airoha_foe_entry *hwe, u32 hash,
  				 u32 port_mask)
  {
 +	bool l2b = airoha_ppe_mc_uses_l2b(ppe, hwe);
-+	u32 ib2;
- 	int err;
++	u32 ib2, old_ib2;
+-	int err;
  
  	/* SDK bits 0-3 are the only unambiguous EN7581 LAN mapping. */
  	if (port_mask & ~0x0fU)
@@ -378,27 +401,124 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  
 -	hwe->bridge.ib2 &= ~AIROHA_FOE_IB2_PORT_AG;
 -	hwe->bridge.ib2 |= FIELD_PREP(AIROHA_FOE_IB2_PORT_AG, port_mask);
-+	ib2 = airoha_ppe_mc_ib2(hwe, l2b) & ~AIROHA_FOE_IB2_PORT_AG;
++	old_ib2 = airoha_ppe_mc_ib2(hwe, l2b);
++	if (FIELD_GET(AIROHA_FOE_IB2_PORT_AG, old_ib2) == port_mask)
++		return 0;
++	ib2 = old_ib2 & ~AIROHA_FOE_IB2_PORT_AG;
 +	ib2 |= FIELD_PREP(AIROHA_FOE_IB2_PORT_AG, port_mask);
 +	airoha_ppe_mc_set_ib2(hwe, l2b, ib2);
- 	err = airoha_ppe_foe_commit_entry(ppe, hwe, hash, false);
+-	err = airoha_ppe_foe_commit_entry(ppe, hwe, hash, false);
+-
+-	return err;
++	wmb();
++	if (hash < airoha_ppe_get_total_sram_num_entries(ppe)) {
++		int err = airoha_ppe_foe_commit_sram_entry(ppe, hash);
++
++		if (err)
++			airoha_ppe_mc_set_ib2(hwe, l2b, old_ib2);
++		return err;
++	}
++	return 0;
++}
++
++static int airoha_ppe_mc_invalidate(struct airoha_ppe *ppe,
++				    struct airoha_foe_entry *hwe, u32 hash)
++{
++	u32 old_ib1 = READ_ONCE(hwe->ib1);
++	u32 ib1 = (old_ib1 & ~AIROHA_FOE_IB1_BIND_STATE) |
++		  FIELD_PREP(AIROHA_FOE_IB1_BIND_STATE, AIROHA_FOE_STATE_INVALID);
++
++	WRITE_ONCE(hwe->ib1, ib1);
++	wmb();
++	if (hash < airoha_ppe_get_total_sram_num_entries(ppe)) {
++		int err = airoha_ppe_foe_commit_sram_entry(ppe, hash);
++
++		if (err)
++			WRITE_ONCE(hwe->ib1, old_ib1);
++		return err;
++	}
++	return 0;
+ }
  
- 	return err;
-@@ -1089,7 +1246,9 @@
+ int airoha_ppe_mc_update(const struct airoha_ppe_mc_info *info,
+@@ -1054,6 +1248,8 @@
+ 	if (!info || (info->proto != AIROHA_PPE_MC_PROTO_IPV4 &&
+ 		      info->proto != AIROHA_PPE_MC_PROTO_IPV6))
+ 		return -EINVAL;
++	if (!info->orig_dev || info->vlan_tag_num > 2)
++		return -EINVAL;
+ 	if (update_mode & (AIROHA_PPE_MC_UPDATE_VLAN |
+ 			   AIROHA_PPE_MC_UPDATE_SRCIP))
+ 		return -EOPNOTSUPP;
+@@ -1067,11 +1263,13 @@
+ 
+ 	spin_lock_bh(&ppe_lock);
+ 	hwe = airoha_ppe_mc_find_locked(ppe, info, 0xffff, &hash);
+-	if (!hwe)
++	if (IS_ERR(hwe))
++		err = PTR_ERR(hwe);
++	else if (!hwe)
+ 		err = -ENOENT;
+-	else if (!port_mask)
+-		err = -ENOENT;
+-	else
++	else if (!port_mask)
++		err = airoha_ppe_mc_invalidate(ppe, hwe, hash);
++	else
+ 		err = airoha_ppe_mc_apply(ppe, hwe, hash, port_mask);
+ 	spin_unlock_bh(&ppe_lock);
+ 
+@@ -1079,26 +1277,33 @@
+ {
+ 	struct airoha_ppe *ppe = airoha_ppe_mc_instance();
+-	u32 total, sram, i;
++	int err = 0;
++	u32 total, i;
+ 
+ 	if (!ppe)
+ 		return -ENODEV;
+ 
+ 	total = airoha_ppe_get_total_num_entries(ppe);
+-	sram = airoha_ppe_get_total_sram_num_entries(ppe);
+ 	spin_lock_bh(&ppe_lock);
+ 	for (i = 0; i < total; i++) {
  		struct airoha_foe_entry *hwe;
++		int ret;
  
  		hwe = airoha_ppe_foe_get_entry_locked(ppe, i);
 -		if (!hwe || !(hwe->bridge.ib2 & AIROHA_FOE_IB2_MULTICAST))
-+		if (!hwe ||
++		if (!hwe) {
++			err = err ?: -ETIMEDOUT;
++			continue;
++		}
++		if (FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, hwe->ib1) !=
++		    AIROHA_FOE_STATE_BIND ||
++		    FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, hwe->ib1) !=
++		    PPE_PKT_TYPE_BRIDGE ||
 +		    !(airoha_ppe_mc_ib2(hwe, airoha_ppe_mc_uses_l2b(ppe, hwe)) &
 +		      AIROHA_FOE_IB2_MULTICAST))
  			continue;
- 		hwe->ib1 &= ~AIROHA_FOE_IB1_BIND_STATE;
- 		hwe->ib1 |= FIELD_PREP(AIROHA_FOE_IB1_BIND_STATE,
-@@ -1118,8 +1277,10 @@
+-		hwe->ib1 &= ~AIROHA_FOE_IB1_BIND_STATE;
+-		hwe->ib1 |= FIELD_PREP(AIROHA_FOE_IB1_BIND_STATE,
+-					AIROHA_FOE_STATE_INVALID);
+-		if (i < sram)
+-			airoha_ppe_foe_commit_sram_entry(ppe, i);
++		ret = airoha_ppe_mc_invalidate(ppe, hwe, i);
++		err = err ?: ret;
+ 	}
+ 	spin_unlock_bh(&ppe_lock);
+ 
+-	return 0;
++	return err;
+ }
+@@ -1118,8 +1323,14 @@
  
  	spin_lock_bh(&ppe_lock);
  	hwe = airoha_ppe_mc_find_locked(ppe, info, foe_index, &hash);
++	if (IS_ERR(hwe)) {
++		spin_unlock_bh(&ppe_lock);
++		return PTR_ERR(hwe);
++	}
 -	port_mask = hwe ? FIELD_GET(AIROHA_FOE_IB2_PORT_AG,
 -					  hwe->bridge.ib2) : 0;
 +	port_mask = hwe ?
@@ -408,7 +528,7 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  	spin_unlock_bh(&ppe_lock);
  
  	return hwe ? (port_mask & 0x0f) : -ENOENT;
-@@ -1716,8 +1877,10 @@
+@@ -1716,8 +1927,10 @@
  			      airoha_flow_table_params))
  		return -EEXIST;
  
@@ -420,7 +540,7 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  
  	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_CONTROL)) {
  		struct flow_match_control match;
-@@ -1725,9 +1888,13 @@
+@@ -1725,9 +1938,13 @@
  		flow_rule_match_control(rule, &match);
  		addr_type = match.key->addr_type;
  		if (flow_rule_has_control_flags(match.mask->flags,
@@ -435,7 +555,7 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  		return -EOPNOTSUPP;
  	}
  
-@@ -1737,6 +1904,7 @@
+@@ -1737,6 +1954,7 @@
  		flow_rule_match_basic(rule, &match);
  		l4proto = match.key->ip_proto;
  	} else {
@@ -443,7 +563,7 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  		return -EOPNOTSUPP;
  	}
  
-@@ -1757,6 +1925,7 @@
+@@ -1757,6 +1975,7 @@
  			memcpy(data.eth.h_dest, match.key->dst, ETH_ALEN);
  			memcpy(data.eth.h_source, match.key->src, ETH_ALEN);
  		} else {
@@ -451,7 +571,7 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  			return -EOPNOTSUPP;
  		}
  		break;
-@@ -1767,14 +1936,18 @@
+@@ -1767,14 +1986,18 @@
  		offload_type = PPE_PKT_TYPE_IPV6_ROUTE_5T;
  		break;
  	default:
@@ -471,7 +591,7 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  
  			if (act->mangle.htype == FLOW_ACT_MANGLE_HDR_TYPE_ETH)
  				airoha_ppe_flow_mangle_eth(act, &data.eth);
-@@ -1785,9 +1958,17 @@
+@@ -1785,9 +2008,17 @@
  		case FLOW_ACTION_CSUM:
  			break;
  		case FLOW_ACTION_VLAN_PUSH:
@@ -490,7 +610,7 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  
  			data.vlan.hdr[data.vlan.num].id = act->vlan.vid;
  			data.vlan.hdr[data.vlan.num].proto = act->vlan.proto;
-@@ -1796,42 +1977,59 @@
+@@ -1796,42 +2027,59 @@
  		case FLOW_ACTION_VLAN_POP:
  			break;
  		case FLOW_ACTION_PPPOE_PUSH:
@@ -554,7 +674,7 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  		return -EOPNOTSUPP;
  	}
  
-@@ -1858,8 +2056,10 @@
+@@ -1858,8 +2106,10 @@
  		if (act->id != FLOW_ACTION_MANGLE)
  			continue;
  
@@ -566,7 +686,7 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  
  		switch (act->mangle.htype) {
  		case FLOW_ACT_MANGLE_HDR_TYPE_TCP:
-@@ -1873,11 +2073,14 @@
+@@ -1873,11 +2123,14 @@
  			/* handled earlier */
  			break;
  		default:
