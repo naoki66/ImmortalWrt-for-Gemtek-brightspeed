@@ -1,0 +1,28 @@
+Subject: [PATCH] net: airoha: show PPPoE session on bound PPE five-tuples
+
+The PON egress FOE uses its etype slot for GEM metadata, so that
+field cannot identify PPPoE. Expose the egress session ID when the
+bound FOE has the PPPoE flag set, using the IPv4 and IPv6 layouts
+already used by airoha_ppe_foe_entry_prepare(). Leave unbound entries
+alone: their bind flags and egress fields are not valid.
+
+--- a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
+@@ -192,6 +192,17 @@ static int airoha_ppe_debugfs_foe_show(struct seq_file *m, void *private,
+ 			      " vlan=%d,%d ib1=%08x ib2=%08x",
+ 			   h_source, h_dest, l2->etype, data,
+ 			   l2->vlan1, l2->vlan2, hwe->ib1, ib2);
++		if (state == AIROHA_FOE_STATE_BIND &&
++		    (hwe->ib1 & AIROHA_FOE_IB1_BIND_PPPOE)) {
++			if (type == PPE_PKT_TYPE_IPV4_HNAPT)
++				seq_printf(m, " pppoe_sid=%04x",
++					   hwe->ipv4.l2.pppoe_id);
++			else if (type == PPE_PKT_TYPE_IPV6_ROUTE_5T)
++				seq_printf(m, " pppoe_sid=%04x",
++					   (u16)FIELD_GET(AIROHA_FOE_MAC_PPPOE_ID,
++							  hwe->ipv6.l2.src_mac_hi));
++		}
++
+ 		if (airoha_ppe_flow_stats_available(ppe))
+ 			seq_printf(m, " packets=%llu bytes=%llu\n",
+ 				   stats.packets, stats.bytes);
