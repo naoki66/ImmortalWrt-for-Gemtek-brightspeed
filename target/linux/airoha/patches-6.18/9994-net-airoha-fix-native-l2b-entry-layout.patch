@@ -19,7 +19,7 @@ Signed-off-by: naoki66 <naoki66@qq.com>
 ---
 --- a/drivers/net/ethernet/airoha/airoha_eth.h
 +++ b/drivers/net/ethernet/airoha/airoha_eth.h
-@@ -379,6 +379,28 @@ struct airoha_foe_bridge {
+@@ -390,6 +390,28 @@
  	struct airoha_foe_mac_info l2;
  };
  
@@ -48,7 +48,7 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  struct airoha_foe_ipv4_tuple {
  	u32 src_ip;
  	u32 dest_ip;
-@@ -452,6 +474,7 @@ struct airoha_foe_entry {
+@@ -466,6 +488,7 @@
  			u32 ib1;
  			union {
  				struct airoha_foe_bridge bridge;
@@ -56,23 +56,26 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  				struct airoha_foe_ipv4 ipv4;
  				struct airoha_foe_ipv4_dslite dslite;
  				struct airoha_foe_ipv6 ipv6;
-@@ -464,6 +487,13 @@ struct airoha_foe_entry {
- 		u8 data[PPE_ENTRY_SIZE];
+@@ -476,6 +499,13 @@
  	};
  };
-+
+ 
 +static_assert(offsetof(struct airoha_foe_entry, l2b.src_mac_hi) == 16);
 +static_assert(offsetof(struct airoha_foe_entry, l2b.data) == 40);
 +static_assert(offsetof(struct airoha_foe_entry, l2b.ib2) == 44);
 +static_assert(offsetof(struct airoha_foe_entry, l2b.vlan1) == 48);
 +static_assert(offsetof(struct airoha_foe_entry, l2b.meter) == 64);
 +static_assert(sizeof(struct airoha_foe_entry) == PPE_ENTRY_SIZE);
- 
++
  struct airoha_foe_stats {
  	u32 bytes;
+ 	u32 packets;
 --- a/drivers/net/ethernet/airoha/airoha_ppe.c
 +++ b/drivers/net/ethernet/airoha/airoha_ppe.c
-@@ -660,5 +660,11 @@ static void airoha_ppe_foe_flow_stats_update(struct airoha_ppe *ppe,
+@@ -779,7 +779,13 @@
+ 	if (index >= ppe_num_stats_entries)
+ 		return;
+ 
 -	if (type == PPE_PKT_TYPE_BRIDGE) {
 +	if (airoha_is_7581(ppe->eth) && type == PPE_PKT_TYPE_BRIDGE) {
 +		/* Native L2B keeps the forwarding fields and stats meter at
@@ -84,8 +87,8 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  		data = &hwe->bridge.data;
  		ib2 = &hwe->bridge.ib2;
  		meter = &hwe->bridge.l2.meter;
- 	} else if (type >= PPE_PKT_TYPE_IPV6_ROUTE_3T) {
-@@ -727,4 +733,18 @@
+@@ -907,7 +913,21 @@
+ 	struct airoha_npu *npu;
  	int err = 0;
  
 -	memcpy(&hwe->d, &e->d, sizeof(*hwe) - sizeof(hwe->ib1));
@@ -105,7 +108,9 @@ Signed-off-by: naoki66 <naoki66@qq.com>
 +		memcpy(&hwe->d, &e->d, sizeof(*hwe) - sizeof(hwe->ib1));
 +	}
  	wmb();
-@@ -871,6 +875,15 @@ airoha_ppe_foe_commit_subflow(struct airoha_ppe *ppe,
+ 
+ 	e->ib1 &= ~AIROHA_FOE_IB1_BIND_TIMESTAMP;
+@@ -1233,6 +1253,15 @@
  	hwe.ib1 = (hwe.ib1 & mask) | (bridge->ib1 & ~mask);
  
  	type = FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, hwe.ib1);
@@ -121,7 +126,7 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  	if (type >= PPE_PKT_TYPE_IPV6_ROUTE_3T) {
  		memcpy(&hwe.ipv6.l2, &bridge->bridge.l2,
  		       sizeof(hwe.ipv6.l2));
-@@ -891,6 +904,7 @@ airoha_ppe_foe_commit_subflow(struct airoha_ppe *ppe,
+@@ -1252,6 +1281,7 @@
  	}
  
  	hwe.bridge.data = bridge->bridge.data;
@@ -129,7 +134,7 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  	return airoha_ppe_foe_commit_entry(ppe, &hwe, hash, rx_wlan);
  }
  
-@@ -1111,6 +1125,7 @@ static void airoha_ppe_foe_insert_entry(struct airoha_ppe *ppe,
+@@ -1476,6 +1506,7 @@
  	struct airoha_foe_entry *hwe;
  	bool commit_done = false;
  	bool bridge_ready = false;
@@ -137,7 +142,7 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  	bool local = airoha_ppe_foe_skb_is_local(skb);
  	struct hlist_node *n;
  	u32 index, state;
-@@ -1130,6 +1145,16 @@ static void airoha_ppe_foe_insert_entry(struct airoha_ppe *ppe,
+@@ -1494,6 +1525,16 @@
  	if (state == AIROHA_FOE_STATE_BIND)
  		goto unlock;
  
@@ -154,7 +159,7 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  	index = airoha_ppe_foe_get_entry_hash(ppe, hwe);
  	hlist_for_each_entry_safe(e, n, &ppe->foe_flow[index], list) {
  		if (e->type == FLOW_TYPE_L2_SUBFLOW) {
-@@ -1156,6 +1180,7 @@ static void airoha_ppe_foe_insert_entry(struct airoha_ppe *ppe,
+@@ -1519,6 +1560,7 @@
  	if (local)
  		goto unlock;
  
@@ -164,7 +169,7 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  				   airoha_l2_flow_table_params);
 --- a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
 +++ b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
-@@ -60,6 +60,7 @@
+@@ -61,6 +61,7 @@
  		const char *state_str, *type_str = "UNKNOWN";
  		void *src_addr = NULL, *dest_addr = NULL;
  		u16 *src_port = NULL, *dest_port = NULL;
@@ -172,7 +177,7 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  		struct airoha_foe_mac_info_common *l2;
  		unsigned char h_source[ETH_ALEN] = {};
  		struct airoha_foe_stats64 stats = {};
-@@ -132,7 +133,18 @@
+@@ -133,7 +134,18 @@
  			break;
  		}
  
