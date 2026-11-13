@@ -41,7 +41,7 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  obj-$(CONFIG_NVMEM_APPLE_SPMI)		+= apple_nvmem_spmi.o
 --- /dev/null
 +++ b/drivers/nvmem/airoha-efuse.c
-@@ -0,0 +1,92 @@
+@@ -0,0 +1,93 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* Airoha AN7583 eFuse driver */
 +

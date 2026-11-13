@@ -1,0 +1,15 @@
+table bridge onu_iptv4035
+flush table bridge onu_iptv4035
+table bridge onu_iptv4035 {
+ chain prerouting {
+  type filter hook prerouting priority -200; policy accept;
+  iifname "iptv-mc4035" ether type ip ip daddr 224.0.0.0/4 ip protocol udp counter accept
+  iifname "iptv-mc4035" counter drop
+ }
+ chain forward {
+  type filter hook forward priority -10; policy accept;
+  oifname "iptv-mc4035" counter drop
+  iifname "iptv-mc4035" oifname "mux-dn1" ether type ip ip daddr 224.0.0.0/4 ip protocol udp counter accept
+  iifname "iptv-mc4035" counter drop
+ }
+}

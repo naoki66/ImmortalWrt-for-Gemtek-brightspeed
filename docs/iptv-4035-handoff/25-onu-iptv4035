@@ -1,0 +1,30 @@
+# Local IPTV handoff: upstream 297 for control, 4035 for multicast data.
+# Run in a subshell because netifd's hotplug dispatcher sources these files.
+(
+set -eu
+[ "${INTERFACE:-}" = mux_iptv_1 ] || exit 0
+mc=iptv-mc4035
+case "${ACTION:-}" in
+ ifdown) ip link del dev "$mc" 2>/dev/null || :; exit 0 ;;
+ ifup|ifupdate) ;;
+ *) exit 0 ;;
+esac
+if [ "$(uci -q get onu-iptv.config.enabled)" != 1 ] ||
+   [ "$(uci -q get onu-iptv.config.mode)" != trunk ] ||
+   [ "$(uci -q get onu-iptv.config.service_vlan)" != 297 ] ||
+   [ "$(uci -q get onu-iptv.config.multicast_vlan)" != 4035 ] ||
+   [ "$(uci -q get onu-iptv.config.uplink)" != pon0 ] ||
+   [ "$(uci -q get onu-iptv.config.trunk_port)" != lan1 ] ||
+   [ "$(uci -q get onu-iptv.config.trunk_vlans)" != 297 ] ||
+   [ "$(cat /sys/class/net/br-mux-1/bridge/multicast_snooping 2>/dev/null)" != 1 ] ||
+   [ "$(basename "$(readlink /sys/class/net/mux-dn1/master 2>/dev/null)")" != br-mux-1 ]; then
+ ip link del dev "$mc" 2>/dev/null || :
+ exit 0
+fi
+nft list table bridge onu_iptv4035 >/dev/null 2>&1 || nft -f /etc/onu-iptv4035.nft
+bridge link set dev mux-dn1 mcast_flood off mcast_router 0
+ip link show dev "$mc" >/dev/null 2>&1 || ip link add link pon0 name "$mc" type vlan id 4035
+ip link set dev "$mc" master br-mux-1
+bridge link set dev "$mc" mcast_router 0 learning off flood off bcast_flood off mcast_flood off
+ip link set dev "$mc" up
+) || logger -t onu-iptv4035 "could not attach IPTV multicast data to br-mux-1"
