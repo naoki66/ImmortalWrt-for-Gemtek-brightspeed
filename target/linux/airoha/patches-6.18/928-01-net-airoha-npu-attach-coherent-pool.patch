@@ -41,7 +41,7 @@ Signed-off-by: Chris Scott <gilroyscott1970@gmail.com>
 
 --- a/drivers/net/ethernet/airoha/airoha_npu.c
 +++ b/drivers/net/ethernet/airoha/airoha_npu.c
-@@ -717,6 +717,11 @@ static const struct regmap_config regmap
+@@ -723,6 +723,11 @@ static const struct regmap_config regmap
  	.disable_locking	= true,
  };
  
@@ -53,7 +53,8 @@ Signed-off-by: Chris Scott <gilroyscott1970@gmail.com>
  static int airoha_npu_probe(struct platform_device *pdev)
  {
  	struct device *dev = &pdev->dev;
-@@ -800,6 +805,19 @@ static int airoha_npu_probe(struct platf
+@@ -805,8 +810,21 @@ static int airoha_npu_probe(struct platf
+ 	err = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
  	if (err)
  		return err;
  
@@ -72,3 +73,5 @@ Signed-off-by: Chris Scott <gilroyscott1970@gmail.com>
 +
  	for (i = 0; i < ARRAY_SIZE(npu->cores); i++) {
  		struct airoha_npu_core *core = &npu->cores[i];
+ 
+ 		core->buf = dmam_alloc_coherent(dev, AIROHA_NPU_MBOX_SIZE,
