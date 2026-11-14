@@ -13,10 +13,10 @@ app is not installed, and this must never break the theme.
 diff --git a/ucode/template/themes/argon/page_scripts.ut b/ucode/template/themes/argon/page_scripts.ut
 --- a/ucode/template/themes/argon/page_scripts.ut
 +++ b/ucode/template/themes/argon/page_scripts.ut
-@@ -6,7 +6,9 @@
- {% if (!is_login): %}
+@@ -7,7 +7,9 @@
  <script type="text/javascript">L.require('menu-argon')</script>
  <script type="text/javascript">
+ 	L.require('argon-compat');
  	L.require('argon-appearance');
 +	// luci-app-naoki66-ota: check for a newer firmware once per login session
 +	L.require('view.naoki66_ota.notice').catch(function() {});

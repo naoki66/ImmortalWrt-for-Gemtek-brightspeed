@@ -36,7 +36,7 @@ diff --git a/ucode/template/themes/argon/footer_login.ut b/ucode/template/themes
 index d2e6142..1689121 100644
 --- a/ucode/template/themes/argon/footer_login.ut
 +++ b/ucode/template/themes/argon/footer_login.ut
-@@ -18,15 +18,10 @@
+@@ -18,14 +18,9 @@
  
  </div>
  {%
@@ -52,5 +52,4 @@ index d2e6142..1689121 100644
 -	<a href="{{ version.disturl }}" target="_blank" title="{{ entityencode(firmware_info, true) }}">{{ firmware_info }}</a>
 +	<a href="https://github.com/naoki66/ImmortalWrt-for-Gemtek-brightspeed/releases" target="_blank" title="{{ entityencode(firmware_info, true) }}">{{ firmware_info }}</a>
  </footer>
- </div>
- </div>
+ </main>
