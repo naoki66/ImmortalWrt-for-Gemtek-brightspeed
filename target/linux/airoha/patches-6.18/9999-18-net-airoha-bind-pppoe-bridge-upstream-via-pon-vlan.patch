@@ -1,0 +1,323 @@
+Subject: [PATCH] net: airoha: bind native PPPoE upstream through a PON VLAN
+
+The bridge fallback uses the first device below the bridge as its
+hardware egress. A VLAN upper is not a hardware device, so native L2B
+binding fails when the bridge forwards PPPoE to a PON VLAN upper.
+
+Use the real PON device and the resolved output tag for untagged PPPoE
+session traffic crossing a VLAN-unaware bridge into a single 802.1Q
+upper on AN7581. Keep GEM selection and the native bind under ppe_lock.
+Invalidate the tracked binds before publishing a new bearer mapping.
+
+---
+diff --git a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/airoha/airoha_eth.c
+index 670dcf9..d080cdf 100644
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -4383,7 +4383,7 @@ int airoha_eth_pon_xmit_control(
+ }
+ EXPORT_SYMBOL_GPL(airoha_eth_pon_xmit_control);
+
+-static void
++static int
+ airoha_eth_pon_commit_config(struct airoha_gdm_dev *dev,
+ 			     struct airoha_pon_flow_table *table, u32 qdma_tag)
+ {
+@@ -4395,14 +4395,19 @@ airoha_eth_pon_commit_config(struct airoha_gdm_dev *dev,
+ 	 * synchronize_net() later drains software readers of the old table.
+ 	 */
+ 	mutex_lock(&flow_offload_mutex);
+-	old = rcu_replace_pointer(dev->pon_flow_table, table,
+-				  lockdep_is_held(&flow_offload_mutex));
+-	WRITE_ONCE(dev->pon_qdma_tag, qdma_tag);
+-	airoha_ppe_remove_egress_flows(dev);
++	old = airoha_ppe_replace_pon_mapping(dev, table, qdma_tag);
++	if (!IS_ERR(old))
++		airoha_ppe_remove_egress_flows(dev);
+ 	mutex_unlock(&flow_offload_mutex);
+
++	if (IS_ERR(old)) {
++		kfree(table);
++		return PTR_ERR(old);
++	}
++
+ 	synchronize_net();
+ 	kfree(old);
++	return 0;
+ }
+
+ int airoha_eth_pon_replace_flows(
+@@ -4455,8 +4460,7 @@ int airoha_eth_pon_replace_flows(
+ 		}
+ 	}
+
+-	airoha_eth_pon_commit_config(dev, table, 0);
+-	return 0;
++	return airoha_eth_pon_commit_config(dev, table, 0);
+ }
+ EXPORT_SYMBOL_GPL(airoha_eth_pon_replace_flows);
+
+@@ -4492,8 +4496,7 @@ int airoha_eth_pon_configure_epon(struct net_device *netdev, u8 channel,
+ 		value = AIROHA_PON_QDMA_VALID | AIROHA_PON_QDMA_EPON |
+ 			FIELD_PREP(AIROHA_PON_QDMA_TCONT_MASK, channel);
+
+-	airoha_eth_pon_commit_config(dev, NULL, value);
+-	return 0;
++	return airoha_eth_pon_commit_config(dev, NULL, value);
+ }
+ EXPORT_SYMBOL_GPL(airoha_eth_pon_configure_epon);
+
+diff --git a/drivers/net/ethernet/airoha/airoha_eth.h b/drivers/net/ethernet/airoha/airoha_eth.h
+index 501ca48..8f88275 100644
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -749,6 +749,7 @@ struct airoha_ppe {
+ 	struct rhashtable l2_flows;
+
+ 	struct hlist_head *foe_flow;
++	unsigned long *pon_vlan_flows;
+ 	u16 *foe_check_time;
+
+ 	struct airoha_foe_stats *foe_stats;
+@@ -880,6 +881,9 @@ airoha_qdma_deref(struct airoha_gdm_dev *dev)
+ void airoha_ppe_set_xmit_frame_size(struct airoha_gdm_dev *dev);
+ void airoha_ppe_set_cpu_port(struct airoha_gdm_dev *dev, u8 ppe_id, u8 fport);
+ void airoha_ppe_remove_egress_flows(struct airoha_gdm_dev *dev);
++struct airoha_pon_flow_table *
++airoha_ppe_replace_pon_mapping(struct airoha_gdm_dev *dev,
++			       struct airoha_pon_flow_table *table, u32 tag);
+ bool airoha_ppe_is_enabled(struct airoha_eth *eth, int index);
+ void airoha_ppe_check_skb(struct airoha_ppe_dev *dev, struct sk_buff *skb,
+ 			  u16 hash, bool rx_wlan);
+diff --git a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airoha/airoha_ppe.c
+index 3fd8060..998e5b9 100644
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -5,6 +5,7 @@
+  */
+
+ #include <linux/airoha-eth.h>
++#include <linux/bitmap.h>
+ #include <linux/if_arp.h>
+ #include <linux/if_pppox.h>
+ #include <linux/if_vlan.h>
+@@ -452,8 +453,6 @@ static int airoha_ppe_pon_select_flow(struct airoha_gdm_dev *dev,
+ 	u16 vlan_id;
+ 	u8 pbit;
+
+-	lockdep_assert_held(&flow_offload_mutex);
+-
+ 	/* EPON uses the fixed LLID channel configured by the line controller. */
+ 	tag = READ_ONCE(dev->pon_qdma_tag);
+ 	if (tag & AIROHA_PON_QDMA_VALID) {
+@@ -462,7 +461,8 @@ static int airoha_ppe_pon_select_flow(struct airoha_gdm_dev *dev,
+ 	}
+
+ 	table = rcu_dereference_protected(dev->pon_flow_table,
+-					  lockdep_is_held(&flow_offload_mutex));
++					  lockdep_is_held(&flow_offload_mutex) ||
++					  lockdep_is_held(&ppe_lock));
+ 	if (!table)
+ 		return -EOPNOTSUPP;
+
+@@ -1037,6 +1037,8 @@ static int airoha_ppe_foe_commit_entry(struct airoha_ppe *ppe,
+
+ 	if (hash < sram_num_entries)
+ 		err = airoha_ppe_foe_commit_sram_entry(ppe, hash);
++	if (!err && ppe->pon_vlan_flows)
++		__clear_bit(hash, ppe->pon_vlan_flows);
+ unlock:
+ 	rcu_read_unlock();
+
+@@ -1458,6 +1460,55 @@ void airoha_ppe_remove_egress_flows(struct airoha_gdm_dev *dev)
+ 	}
+ }
+
++struct airoha_pon_flow_table *
++airoha_ppe_replace_pon_mapping(struct airoha_gdm_dev *dev,
++			       struct airoha_pon_flow_table *table, u32 tag)
++{
++	struct airoha_ppe *ppe = dev->eth->ppe;
++	struct airoha_pon_flow_table *old;
++	unsigned long hash;
++
++	lockdep_assert_held(&flow_offload_mutex);
++	spin_lock_bh(&ppe_lock);
++
++	/* Native bridge entries are not in the TC flow table. Invalidate
++	 * them before publishing the new bearer, serialized with RX bind.
++	 */
++	if (ppe && ppe->pon_vlan_flows) {
++		for_each_set_bit(hash, ppe->pon_vlan_flows,
++				 airoha_ppe_get_total_num_entries(ppe)) {
++			struct airoha_foe_entry *hwe;
++			u32 ib1;
++
++			hwe = airoha_ppe_foe_get_entry_locked(ppe, hash);
++			if (!hwe)
++				goto timeout;
++
++			ib1 = READ_ONCE(hwe->ib1);
++			if (FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, ib1) ==
++			    AIROHA_FOE_STATE_BIND) {
++				WRITE_ONCE(hwe->ib1,
++					   ib1 & ~AIROHA_FOE_IB1_BIND_STATE);
++				dma_wmb();
++				if (hash < airoha_ppe_get_total_sram_num_entries(ppe) &&
++				    airoha_ppe_foe_commit_sram_entry(ppe, hash))
++					goto timeout;
++			}
++			__clear_bit(hash, ppe->pon_vlan_flows);
++		}
++	}
++
++	old = rcu_replace_pointer(dev->pon_flow_table, table,
++				  lockdep_is_held(&ppe_lock));
++	WRITE_ONCE(dev->pon_qdma_tag, tag);
++	spin_unlock_bh(&ppe_lock);
++	return old;
++
++timeout:
++	spin_unlock_bh(&ppe_lock);
++	return ERR_PTR(-ETIMEDOUT);
++}
++
+ static int
+ airoha_ppe_foe_commit_subflow(struct airoha_ppe *ppe,
+ 			      const struct airoha_foe_entry *bridge,
+@@ -1597,13 +1648,14 @@ airoha_ppe_foe_get_bridge_master(struct net_device *dev)
+ static bool
+ airoha_ppe_foe_prepare_bridge_subflow(struct airoha_ppe *ppe,
+ 				      struct sk_buff *skb,
+-				      struct airoha_foe_entry *hwe)
++				      struct airoha_foe_entry *hwe,
++				      struct airoha_flow_data *data,
++				      struct net_device **pon_egress)
+ {
+ 	struct net_device_path_stack stack;
+ 	struct net_device_path_ctx ctx = {};
+ 	struct ethhdr *eh = eth_hdr(skb);
+ 	struct vlan_ethhdr *veh;
+-	struct airoha_flow_data data = {};
+ 	struct net_device *master, *egress;
+ 	u16 vid, proto;
+ 	int err, i;
+@@ -1612,8 +1664,8 @@ airoha_ppe_foe_prepare_bridge_subflow(struct airoha_ppe *ppe,
+ 	    !is_valid_ether_addr(eh->h_dest))
+ 		return false;
+
+-	ether_addr_copy(data.eth.h_dest, eh->h_dest);
+-	ether_addr_copy(data.eth.h_source, eh->h_source);
++	ether_addr_copy(data->eth.h_dest, eh->h_dest);
++	ether_addr_copy(data->eth.h_source, eh->h_source);
+
+ 	if (!skb->dev)
+ 		return false;
+@@ -1665,10 +1717,10 @@ airoha_ppe_foe_prepare_bridge_subflow(struct airoha_ppe *ppe,
+ 		return false;
+ 	}
+
+-	data.vlan.num = ctx.num_vlans;
++	data->vlan.num = ctx.num_vlans;
+ 	for (i = 0; i < ctx.num_vlans; i++) {
+-		data.vlan.hdr[i].id = ctx.vlan[i].id;
+-		data.vlan.hdr[i].proto = ctx.vlan[i].proto;
++		data->vlan.hdr[i].id = ctx.vlan[i].id;
++		data->vlan.hdr[i].proto = ctx.vlan[i].proto;
+ 	}
+
+ 	/* The path immediately below the bridge is the real egress port. It
+@@ -1676,6 +1728,29 @@ airoha_ppe_foe_prepare_bridge_subflow(struct airoha_ppe *ppe,
+ 	 * GDM netdev, or a DSA user port.
+ 	 */
+ 	egress = (struct net_device *)stack.path[1].dev;
++	/* Only follow a single 802.1Q upper directly over an AN7581 PON
++	 * device. The path context already contains the output VLAN.
++	 */
++	if (ppe->pon_vlan_flows && stack.num_paths == 3 &&
++	    stack.path[1].type == DEV_PATH_VLAN &&
++	    stack.path[2].type == DEV_PATH_ETHERNET &&
++	    eh->h_proto == htons(ETH_P_PPP_SES) && !skb_vlan_tag_present(skb) &&
++	    !is_vlan_dev(skb->dev) && !br_vlan_enabled(master) &&
++	    ctx.num_vlans == 1 && ctx.vlan[0].proto == htons(ETH_P_8021Q) &&
++	    egress && !READ_ONCE(vlan_dev_priv(egress)->nr_egress_mappings)) {
++		struct net_device *real = (struct net_device *)stack.path[2].dev;
++		struct airoha_gdm_dev *dev = real ? netdev_priv(real) : NULL;
++
++		if (dev && airoha_is_valid_gdm_dev(ppe->eth, dev) &&
++		    test_bit(AIROHA_DEV_F_PON, &dev->flags)) {
++			/* Resolve the GEM and commit under the same lock. */
++			dev_hold(real);
++			*pon_egress = real;
++			rcu_read_unlock();
++			dev_put(master);
++			return false;
++		}
++	}
+ 	if (!egress) {
+ 		rcu_read_unlock();
+ 		dev_put(master);
+@@ -1685,7 +1760,7 @@ airoha_ppe_foe_prepare_bridge_subflow(struct airoha_ppe *ppe,
+ 	rcu_read_unlock();
+
+ 	dev_put(master);
+-	err = airoha_ppe_foe_prepare_bridge_subflow_dev(ppe, egress, &data,
++	err = airoha_ppe_foe_prepare_bridge_subflow_dev(ppe, egress, data,
+ 							hwe);
+ 	dev_put(egress);
+
+@@ -1723,6 +1798,8 @@ static void airoha_ppe_foe_insert_entry(struct airoha_ppe *ppe,
+ 					u32 hash, bool rx_wlan)
+ {
+ 	struct airoha_foe_entry bridge_hwe = {};
++	struct airoha_flow_data bridge_data = {};
++	struct net_device *pon_egress = NULL;
+ 	struct airoha_flow_table_entry *e;
+ 	struct airoha_foe_bridge br = {};
+ 	struct airoha_foe_entry *hwe;
+@@ -1735,7 +1812,9 @@ static void airoha_ppe_foe_insert_entry(struct airoha_ppe *ppe,
+
+ 	if (!local)
+ 		bridge_ready = airoha_ppe_foe_prepare_bridge_subflow(ppe, skb,
+-							     &bridge_hwe);
++							     &bridge_hwe,
++							     &bridge_data,
++							     &pon_egress);
+
+ 	spin_lock_bh(&ppe_lock);
+
+@@ -1790,8 +1869,24 @@ static void airoha_ppe_foe_insert_entry(struct airoha_ppe *ppe,
+ 		airoha_ppe_foe_commit_subflow_entry(ppe, e, hash, rx_wlan);
+ 	else if (bridge_ready)
+ 		airoha_ppe_foe_commit_subflow(ppe, &bridge_hwe, hash, rx_wlan);
++	else if (pon_egress && native_l2b && !rx_wlan &&
++		 state == AIROHA_FOE_STATE_UNBIND &&
++		 hwe->l2b.dest_mac_hi == br.dest_mac_hi &&
++		 hwe->l2b.dest_mac_lo == br.dest_mac_lo &&
++		 hwe->l2b.src_mac_hi ==
++			get_unaligned_be32(bridge_data.eth.h_source) &&
++		 hwe->l2b.src_mac_lo ==
++			get_unaligned_be16(bridge_data.eth.h_source + 4) &&
++		 airoha_ppe_foe_prepare_bridge_subflow_dev(ppe, pon_egress,
++							   &bridge_data,
++							   &bridge_hwe)) {
++		/* Track the hash even if the SRAM write times out. */
++		airoha_ppe_foe_commit_subflow(ppe, &bridge_hwe, hash, false);
++		__set_bit(hash, ppe->pon_vlan_flows);
++	}
+ unlock:
+ 	spin_unlock_bh(&ppe_lock);
++	dev_put(pon_egress);
+ }
+
+ static int
+@@ -2571,6 +2666,9 @@ int airoha_ppe_init(struct airoha_eth *eth)
+ 	eth->ppe = ppe;
+
+ 	ppe_num_entries = airoha_ppe_get_total_num_entries(ppe);
++	if (airoha_is_7581(eth))
++		ppe->pon_vlan_flows = devm_bitmap_zalloc(eth->dev, ppe_num_entries,
++							 GFP_KERNEL);
+ 	foe_size = ppe_num_entries * sizeof(struct airoha_foe_entry);
+ 	ppe->foe = dmam_alloc_coherent(eth->dev, foe_size, &ppe->foe_dma,
+ 				       GFP_KERNEL);
