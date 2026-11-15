@@ -184,7 +184,7 @@ The XR1710G UBI layout is **not finished (missing trueKey)**; even if enabling t
 
 ### LuCI application sources
 
-**[naoki66/luci-app-airoha](https://github.com/naoki66/luci-app-airoha)** is the main source of Airoha-specific LuCI apps in this firmware, providing `luci-app-airoha-npu`, `luci-app-airoha-fancontrol`, `luci-app-netmode` and more. The exact preinstalled set is defined by the root-level `*.config` files.
+All four device profiles include `luci-app-naoki66-overview` from the `naoki66_app` feed. XR1710G also includes `luci-app-naoki66-fancontrol`. The exact preinstalled set is defined by the root-level `*.config` files.
 
 Other sources:
 

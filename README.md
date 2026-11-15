@@ -184,7 +184,7 @@ XR1710G UBI 布局**暂未完成（缺少 trueKey）**，即使启用 `gemtek_xr
 
 ### LuCI 应用来源
 
-**[naoki66/luci-app-airoha](https://github.com/naoki66/luci-app-airoha)** 是本固件 Airoha 设备专属 LuCI 应用的主要来源，提供 `luci-app-airoha-npu`、`luci-app-airoha-fancontrol`、`luci-app-netmode` 等界面；具体预装范围以根目录 `*.config` 为准。
+四款设备均预装系统概览 `luci-app-naoki66-overview`，XR1710G 另预装风扇控制 `luci-app-naoki66-fancontrol`。应用来自 `naoki66_app` feed，具体预装范围以根目录 `*.config` 为准。
 
 其他来源：
 
