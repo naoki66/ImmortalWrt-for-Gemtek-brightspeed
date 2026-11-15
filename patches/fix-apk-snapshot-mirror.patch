@@ -1,0 +1,52 @@
+diff --git a/package/emortal/default-settings/Makefile b/package/emortal/default-settings/Makefile
+--- a/package/emortal/default-settings/Makefile
++++ b/package/emortal/default-settings/Makefile
+@@ -7,7 +7,7 @@
+ include $(TOPDIR)/rules.mk
+ 
+ PKG_NAME:=default-settings
+-PKG_RELEASE:=31
++PKG_RELEASE:=32
+ 
+ PKG_LICENSE:=GPL-2.0-only
+ 
+diff --git a/package/emortal/default-settings/files/99-default-settings-chinese b/package/emortal/default-settings/files/99-default-settings-chinese
+--- a/package/emortal/default-settings/files/99-default-settings-chinese
++++ b/package/emortal/default-settings/files/99-default-settings-chinese
+@@ -25,15 +25,28 @@
+ 	EOF
+ fi
+ 
+ apk_mirror="$(uci -q get system.@imm_init[0].apk_mirror)"
+-if [ -z "$apk_mirror" ]; then
+-	apk_mirror="https://mirrors.vsean.net/openwrt"
+-	uci -q batch <<-EOF
+-		set system.@imm_init[0].apk_mirror="$apk_mirror"
+-		commit system
+-	EOF
+-fi
++case "${apk_mirror%/}" in
++	https://mirrors.vsean.net/openwrt)
++		# Drop the obsolete built-in mirror saved by older images.
++		uci -q delete 'system.@imm_init[0].apk_mirror' &&
++			uci -q commit system || exit 1
++		apk_mirror=
++		;;
++esac
+ 
+-sed -i.bak "s,https://downloads.immortalwrt.org,$apk_mirror,g" "/etc/apk/repositories.d/distfeeds.list"
++distfeeds=/etc/apk/repositories.d/distfeeds.list
++if [ -f "$distfeeds" ]; then
++	source='https://mirrors\.vsean\.net/openwrt'
++	if [ -n "$apk_mirror" ]; then
++		source="$source|https://downloads\.immortalwrt\.org"
++	fi
++	pattern="^([[:blank:]]*(#[[:blank:]]*)?)($source)/"
++	mirror="${apk_mirror:-https://downloads.immortalwrt.org}"
++	if grep -Eq "$pattern" "$distfeeds"; then
++		mirror="$(printf '%s\n' "${mirror%/}" | sed 's/[\\&,]/\\&/g')"
++		sed -i.bak -E "s,$pattern,\1$mirror/," "$distfeeds" || exit 1
++	fi
++fi
+ 
+ exit 0
