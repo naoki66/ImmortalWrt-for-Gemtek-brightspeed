@@ -1,0 +1,156 @@
+diff --git a/applications/luci-app-package-manager/htdocs/luci-static/resources/view/package-manager.js b/applications/luci-app-package-manager/htdocs/luci-static/resources/view/package-manager.js
+index 8de4b6a..6b0fbfa 100644
+--- a/applications/luci-app-package-manager/htdocs/luci-static/resources/view/package-manager.js
++++ b/applications/luci-app-package-manager/htdocs/luci-static/resources/view/package-manager.js
+@@ -1023,6 +1023,46 @@ function handleConfig(ev)
+ 	});
+ }
+ 
++function handleSwitchMirror(ev)
++{
++	const update = ev.currentTarget.parentNode.querySelector('[data-command="update"]');
++	const title = _('Switch mirror');
++	const mirror = E('select', { 'class': 'cbi-input-select', 'id': 'apk-mirror' }, [
++		E('option', { 'value': 'official' }, _('ImmortalWrt official server')),
++		E('option', { 'value': 'nju' }, _('Nanjing University mirror'))
++	]);
++
++	ui.showModal(title, [
++		E('p', _('Choose a mirror for the distribution APK repositories. Custom repositories are kept.')),
++		E('p', [
++			E('label', { 'for': 'apk-mirror' }, _('APK mirror')), ' ', mirror
++		]),
++		E('div', { 'class': 'button-row' }, [
++			E('button', { 'class': 'btn cbi-button-neutral', 'click': ui.hideModal }, _('Cancel')),
++			' ',
++			E('button', {
++				'class': 'btn cbi-button-positive',
++				'click': function() {
++					ui.showModal(title, [
++						E('p', { 'class': 'spinning' }, _('Saving configuration data…'))
++					]);
++
++					return fs.exec_direct('/usr/libexec/package-manager-call', [ 'switch-mirror', mirror.value ], 'json')
++						.then(function(res) {
++							if (res.code !== 0)
++								throw new Error(res.stderr || '');
++
++							return handlePkg({ target: update }).catch(function() {});
++						}).catch(function(err) {
++							ui.hideModal();
++							ui.addNotification(null, E('p', [ _('Unable to switch APK mirror.'), err.message ? ' ' + err.message : '' ]));
++						});
++				}
++			}, _('Save'))
++		])
++	]);
++}
++
+ function handleRemove(ev)
+ {
+ 	const name = ev.target.getAttribute('data-package');
+@@ -1274,7 +1314,11 @@ return view.extend({
+ 					E('span', { 'class': 'control-group' }, [
+ 						E('button', { 'class': 'btn cbi-button-positive', 'data-command': 'update', 'click': handlePkg, 'disabled': isReadonlyView }, [ _('Update lists…') ]), ' ',
+ 						E('button', { 'class': 'btn cbi-button-action', 'click': handleUpload, 'disabled': isReadonlyView }, [ _('Upload Package…') ]), ' ',
+-						E('button', { 'class': 'btn cbi-button-neutral', 'click': handleConfig }, [ _('Configure %s').format(L.hasSystemFeature('apk') ? 'apk' : 'opkg') ])
++						E('button', { 'class': 'btn cbi-button-neutral', 'click': handleConfig }, [ _('Configure %s').format(L.hasSystemFeature('apk') ? 'apk' : 'opkg') ]),
++						L.hasSystemFeature('apk') ? [
++							' ',
++							E('button', { 'class': 'btn cbi-button-neutral', 'click': handleSwitchMirror, 'disabled': isReadonlyView }, _('Switch mirror'))
++						] : null
+ 					])
+ 				]),
+ 
+diff --git a/applications/luci-app-package-manager/po/zh_Hans/package-manager.po b/applications/luci-app-package-manager/po/zh_Hans/package-manager.po
+index 8cae032..47320d4 100644
+--- a/applications/luci-app-package-manager/po/zh_Hans/package-manager.po
++++ b/applications/luci-app-package-manager/po/zh_Hans/package-manager.po
+@@ -355,6 +355,24 @@ msgstr "无法保存 %s：%s"
+ msgid "Update lists…"
+ msgstr "更新列表…"
+ 
++msgid "Switch mirror"
++msgstr "切换镜像"
++
++msgid "APK mirror"
++msgstr "APK 镜像"
++
++msgid "ImmortalWrt official server"
++msgstr "ImmortalWrt 官方源"
++
++msgid "Nanjing University mirror"
++msgstr "南京大学镜像"
++
++msgid "Choose a mirror for the distribution APK repositories. Custom repositories are kept."
++msgstr "为系统 APK 软件源选择镜像。自定义软件源会保留。"
++
++msgid "Unable to switch APK mirror."
++msgstr "无法切换 APK 镜像。"
++
+ #: applications/luci-app-package-manager/htdocs/luci-static/resources/view/package-manager.js:1330
+ msgid "Updates"
+ msgstr "更新"
+diff --git a/applications/luci-app-package-manager/root/usr/libexec/package-manager-call b/applications/luci-app-package-manager/root/usr/libexec/package-manager-call
+index b641483..a677447 100644
+--- a/applications/luci-app-package-manager/root/usr/libexec/package-manager-call
++++ b/applications/luci-app-package-manager/root/usr/libexec/package-manager-call
+@@ -11,7 +11,45 @@ else
+ 	ipkg_bin="opkg"
+ fi
+ 
++switch_apk_mirror() (
++	case "$1" in
++		official) mirror='https://downloads.immortalwrt.org' ;;
++		nju) mirror='https://mirror.nju.edu.cn/immortalwrt' ;;
++		*) echo 'Unknown APK mirror'; exit 1 ;;
++	esac
++
++	distfeeds=/etc/apk/repositories.d/distfeeds.list
++	origins='https://(downloads\.immortalwrt\.org|mirror\.nju\.edu\.cn/immortalwrt|mirrors\.vsean\.net/openwrt)'
++	if ! grep -Eq "^[[:blank:]]*$origins/" "$distfeeds"; then
++		echo 'No active ImmortalWrt distribution repositories found in distfeeds.list.'
++		exit 1
++	fi
++
++	tmp=$(mktemp "${distfeeds%/*}/.distfeeds.XXXXXX") || exit 1
++	trap 'rm -f "$tmp"' EXIT
++	cp -p "$distfeeds" "$tmp" &&
++		sed -E "s,^([[:blank:]]*(#[[:blank:]]*)?)$origins/,\1$mirror/," "$distfeeds" > "$tmp" || exit 1
++
++	(uci -q get 'system.@imm_init[0]' >/dev/null || uci -q add system imm_init >/dev/null) &&
++		uci -q set "system.@imm_init[0].apk_mirror=$mirror" &&
++		uci -q commit system || { echo 'Unable to save the selected APK mirror.'; exit 1; }
++	mv -f "$tmp" "$distfeeds"
++)
++
+ case "$action" in
++	switch-mirror)
++		if [ "$ipkg_bin" = apk ] && [ "$#" -eq 1 ]; then
++			message=$(switch_apk_mirror "$1" 2>&1)
++			code=$?
++		else
++			message='APK mirror switching is unavailable.'
++			code=1
++		fi
++		json_init
++		json_add_int code "$code"
++		[ -n "$message" ] && json_add_string stderr "$message"
++		json_dump
++	;;
+ 	list-installed)
+ 		if [ $ipkg_bin = "apk" ]; then
+       $ipkg_bin query --fields all --format json --installed --from system \* 2>/dev/null
+diff --git a/applications/luci-app-package-manager/root/usr/share/rpcd/acl.d/luci-app-package-manager.json b/applications/luci-app-package-manager/root/usr/share/rpcd/acl.d/luci-app-package-manager.json
+index 8d55186..772de72 100644
+--- a/applications/luci-app-package-manager/root/usr/share/rpcd/acl.d/luci-app-package-manager.json
++++ b/applications/luci-app-package-manager/root/usr/share/rpcd/acl.d/luci-app-package-manager.json
+@@ -22,6 +22,8 @@
+ 				"/usr/libexec/package-manager-call install *": [ "exec" ],
+ 				"/usr/libexec/package-manager-call remove *": [ "exec" ],
+ 				"/usr/libexec/package-manager-call update": [ "exec" ],
++				"/usr/libexec/package-manager-call switch-mirror official": [ "exec" ],
++				"/usr/libexec/package-manager-call switch-mirror nju": [ "exec" ],
+ 				"/usr/libexec/package-manager-call upgrade": [ "exec" ],
+ 				"/usr/libexec/package-manager-call upgrade *": [ "exec" ],
+ 				"/etc/opkg.conf": [ "write" ],

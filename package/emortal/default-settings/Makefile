@@ -6,11 +6,17 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=default-settings
-PKG_RELEASE:=31
+PKG_RELEASE:=32
 
 PKG_LICENSE:=GPL-2.0-only
 
 include $(INCLUDE_DIR)/package.mk
+
+define Build/Prepare
+	$(INSTALL_DIR) $(PKG_BUILD_DIR)/files
+	$(CP) ./files/99-default-settings-chinese $(PKG_BUILD_DIR)/files/
+	$(Build/Patch)
+endef
 
 define Package/default-settings
   SECTION:=luci
@@ -37,7 +43,7 @@ endef
 
 define Package/default-settings-chn/install
 	$(INSTALL_DIR) $(1)/etc/uci-defaults
-	$(INSTALL_BIN) ./files/99-default-settings-chinese $(1)/etc/uci-defaults/
+	$(INSTALL_BIN) $(PKG_BUILD_DIR)/files/99-default-settings-chinese $(1)/etc/uci-defaults/
 endef
 
 $(eval $(call BuildPackage,default-settings))

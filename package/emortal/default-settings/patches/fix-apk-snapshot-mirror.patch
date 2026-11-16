@@ -1,20 +1,7 @@
-diff --git a/package/emortal/default-settings/Makefile b/package/emortal/default-settings/Makefile
---- a/package/emortal/default-settings/Makefile
-+++ b/package/emortal/default-settings/Makefile
-@@ -7,7 +7,7 @@
- include $(TOPDIR)/rules.mk
- 
- PKG_NAME:=default-settings
--PKG_RELEASE:=31
-+PKG_RELEASE:=32
- 
- PKG_LICENSE:=GPL-2.0-only
- 
-diff --git a/package/emortal/default-settings/files/99-default-settings-chinese b/package/emortal/default-settings/files/99-default-settings-chinese
---- a/package/emortal/default-settings/files/99-default-settings-chinese
-+++ b/package/emortal/default-settings/files/99-default-settings-chinese
-@@ -25,15 +25,28 @@
- 	EOF
+diff --git a/files/99-default-settings-chinese b/files/99-default-settings-chinese
+--- a/files/99-default-settings-chinese
++++ b/files/99-default-settings-chinese
+@@ -26,14 +26,27 @@ if uci -q get system.@imm_init[0].opkg_mirror > "/dev/null"; then
  fi
  
  apk_mirror="$(uci -q get system.@imm_init[0].apk_mirror)"
@@ -24,7 +11,6 @@ diff --git a/package/emortal/default-settings/files/99-default-settings-chinese 
 -		set system.@imm_init[0].apk_mirror="$apk_mirror"
 -		commit system
 -	EOF
--fi
 +case "${apk_mirror%/}" in
 +	https://mirrors.vsean.net/openwrt)
 +		# Drop the obsolete built-in mirror saved by older images.
@@ -33,13 +19,12 @@ diff --git a/package/emortal/default-settings/files/99-default-settings-chinese 
 +		apk_mirror=
 +		;;
 +esac
- 
--sed -i.bak "s,https://downloads.immortalwrt.org,$apk_mirror,g" "/etc/apk/repositories.d/distfeeds.list"
++
 +distfeeds=/etc/apk/repositories.d/distfeeds.list
 +if [ -f "$distfeeds" ]; then
 +	source='https://mirrors\.vsean\.net/openwrt'
 +	if [ -n "$apk_mirror" ]; then
-+		source="$source|https://downloads\.immortalwrt\.org"
++		source="$source|https://downloads\.immortalwrt\.org|https://mirror\.nju\.edu\.cn/immortalwrt"
 +	fi
 +	pattern="^([[:blank:]]*(#[[:blank:]]*)?)($source)/"
 +	mirror="${apk_mirror:-https://downloads.immortalwrt.org}"
@@ -47,6 +32,8 @@ diff --git a/package/emortal/default-settings/files/99-default-settings-chinese 
 +		mirror="$(printf '%s\n' "${mirror%/}" | sed 's/[\\&,]/\\&/g')"
 +		sed -i.bak -E "s,$pattern,\1$mirror/," "$distfeeds" || exit 1
 +	fi
-+fi
+ fi
  
+-sed -i.bak "s,https://downloads.immortalwrt.org,$apk_mirror,g" "/etc/apk/repositories.d/distfeeds.list"
+-
  exit 0
