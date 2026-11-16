@@ -5,7 +5,7 @@ diff --git a/package/system/rpcd/files/rpcd.config b/package/system/rpcd/files/r
  config rpcd
  	option socket /var/run/ubus/ubus.sock
 -	option timeout 30
-+	option timeout 60
++	option timeout 120
  
  config login
  	option username 'root'
