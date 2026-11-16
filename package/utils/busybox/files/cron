@@ -28,7 +28,8 @@ start_service() {
 	ln -s /etc/crontabs /var/spool/cron/ 2>/dev/null
 
 	procd_open_instance
-	procd_set_param command "$PROG" -f -c /etc/crontabs -l "${loglevel:-7}"
+	# BusyBox logs routine job starts at level 8; errors bypass this threshold.
+	procd_set_param command "$PROG" -f -c /etc/crontabs -l "${loglevel:-9}"
 	for crontab in /etc/crontabs/*; do
 		 procd_set_param file "$crontab"
 	done

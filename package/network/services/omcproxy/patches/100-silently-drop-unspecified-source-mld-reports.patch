@@ -1,0 +1,24 @@
+Subject: [PATCH] mrib: silently drop MLD reports from the unspecified address
+
+Hosts without a link-local address can send MLD reports from ::. A router
+drops these without updating its listener state (RFC 3590, section 3, and
+RFC 9777, section 5.2.14). Do that before the warning for invalid messages.
+Keep warning about queries from :: and other invalid sources.
+
+--- a/src/mrib.c
++++ b/src/mrib.c
+@@ -378,6 +378,14 @@ static void mrib_receive_mld(struct uloop_fd *fd, unsigned int events)
+ 
+ 			mrib_notify_newsource(iface, &msg->im6_dst, &msg->im6_src);
+ 		} else {
++			uint8_t type = mld->mld_icmp6_hdr.icmp6_type;
++
++			/* Reports sent before a link-local address exists are expected. */
++			if (IN6_IS_ADDR_UNSPECIFIED(&from.sin6_addr) &&
++					(type == MLD_LISTENER_REPORT || type == MLD_LISTENER_REDUCTION ||
++					 type == ICMPV6_MLD2_REPORT))
++				continue;
++
+ 			int hlim = 0, ifindex = from.sin6_scope_id;
+ 			bool alert = false;
+ 			for (struct cmsghdr *ch = CMSG_FIRSTHDR(&hdr); ch != NULL; ch = CMSG_NXTHDR(&hdr, ch)) {
