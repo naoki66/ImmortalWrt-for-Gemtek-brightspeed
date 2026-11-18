@@ -32,6 +32,7 @@ ifneq ($(OPENWRT_BUILD),1)
   include $(TOPDIR)/include/depends.mk
   include $(TOPDIR)/include/toplevel.mk
   -include $(TOPDIR)/include/feed-patches.mk
+  -include $(TOPDIR)/include/cargo-net.mk
 else
   include rules.mk
   include $(INCLUDE_DIR)/depends.mk
