@@ -119,9 +119,9 @@ Signed-off-by: naoki66 <naoki66@qq.com>
 +	debugfs_create_file("qdma", 0444, airoha_eth_dbgfs_dir, eth,
 +			    &airoha_qdma_debugfs_fops);
 +
- #ifdef CONFIG_AIROHA_PON_COMPAT
- 	if (pon_compat)
- 		WRITE_ONCE(airoha_pon_eth, eth);
+ 	WRITE_ONCE(airoha_pon_eth, eth);
+ 
+ 	return 0;
 @@ -5114,6 +5187,9 @@
  	WRITE_ONCE(airoha_pon_eth, NULL);
  #endif
