@@ -49,11 +49,12 @@ index 8de4b6a..6b0fbfa 100644
  function handleRemove(ev)
  {
  	const name = ev.target.getAttribute('data-package');
-@@ -1274,7 +1314,11 @@ return view.extend({
+@@ -1274,7 +1314,10 @@ return view.extend({
  					E('span', { 'class': 'control-group' }, [
  						E('button', { 'class': 'btn cbi-button-positive', 'data-command': 'update', 'click': handlePkg, 'disabled': isReadonlyView }, [ _('Update lists…') ]), ' ',
  						E('button', { 'class': 'btn cbi-button-action', 'click': handleUpload, 'disabled': isReadonlyView }, [ _('Upload Package…') ]), ' ',
 -						E('button', { 'class': 'btn cbi-button-neutral', 'click': handleConfig }, [ _('Configure %s').format(L.hasSystemFeature('apk') ? 'apk' : 'opkg') ])
+-					])
 +						E('button', { 'class': 'btn cbi-button-neutral', 'click': handleConfig }, [ _('Configure %s').format(L.hasSystemFeature('apk') ? 'apk' : 'opkg') ])
 +					].concat(L.hasSystemFeature('apk') ? [
 +						' ',
