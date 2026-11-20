@@ -54,12 +54,11 @@ index 8de4b6a..6b0fbfa 100644
  						E('button', { 'class': 'btn cbi-button-positive', 'data-command': 'update', 'click': handlePkg, 'disabled': isReadonlyView }, [ _('Update lists…') ]), ' ',
  						E('button', { 'class': 'btn cbi-button-action', 'click': handleUpload, 'disabled': isReadonlyView }, [ _('Upload Package…') ]), ' ',
 -						E('button', { 'class': 'btn cbi-button-neutral', 'click': handleConfig }, [ _('Configure %s').format(L.hasSystemFeature('apk') ? 'apk' : 'opkg') ])
-+						E('button', { 'class': 'btn cbi-button-neutral', 'click': handleConfig }, [ _('Configure %s').format(L.hasSystemFeature('apk') ? 'apk' : 'opkg') ]),
-+						L.hasSystemFeature('apk') ? [
-+							' ',
-+							E('button', { 'class': 'btn cbi-button-neutral', 'click': handleSwitchMirror, 'disabled': isReadonlyView }, _('Switch mirror'))
-+						] : null
- 					])
++						E('button', { 'class': 'btn cbi-button-neutral', 'click': handleConfig }, [ _('Configure %s').format(L.hasSystemFeature('apk') ? 'apk' : 'opkg') ])
++					].concat(L.hasSystemFeature('apk') ? [
++						' ',
++						E('button', { 'class': 'btn cbi-button-neutral', 'click': handleSwitchMirror, 'disabled': isReadonlyView }, [ _('Switch mirror') ])
++					] : []))
  				]),
  
 diff --git a/applications/luci-app-package-manager/po/zh_Hans/package-manager.po b/applications/luci-app-package-manager/po/zh_Hans/package-manager.po
