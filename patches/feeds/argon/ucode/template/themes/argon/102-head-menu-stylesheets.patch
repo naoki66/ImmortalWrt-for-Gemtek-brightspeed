@@ -1,0 +1,35 @@
+Subject: [PATCH] argon: load application menu styles on every admin page
+
+ONU submenu icons must be available before the current view loads. Read
+resources/menu.d/*.css in the shared authenticated head, versioning URLs
+from file metadata. Keep login pages independent from application styles.
+
+Apply to the existing jerrykuku Argon feed with scripts/apply-feed-patches.sh.
+No theme feed URL change or additional theme fork is required.
+
+---
+diff --git a/ucode/template/themes/argon/head.ut b/ucode/template/themes/argon/head.ut
+--- a/ucode/template/themes/argon/head.ut
++++ b/ucode/template/themes/argon/head.ut
+@@ -116,6 +116,21 @@
+ 			--blur-opacity-dark:{{ blur_opacity_dark }};
+ 		}
+ 	</style>
++	{% if (!is_login): %}
++	{%
++		// Menu decorations belong to the shell, even on another app's page.
++		const menu_css_dir = '/www' + resource + '/menu.d/';
++		const menu_stylesheets = sort(filter(lsdir(menu_css_dir) ?? [], name =>
++			match(name, /^[a-zA-Z0-9_-]+\.css$/) && lstat(menu_css_dir + name)?.type == 'file'));
++		for (let name in menu_stylesheets) {
++			const css_stat = stat(menu_css_dir + name);
++			if (!css_stat)
++				continue;
++			const css_version = sprintf('%d-%d-%d', css_stat.mtime, css_stat.ctime, css_stat.size);
++	%}
++	<link rel="stylesheet" href="{{ resource }}/menu.d/{{ name }}?v={{ css_version }}">
++	{% } %}
++	{% endif %}
+ 	<!-- Stylesheets -->
+ 	{% if (node?.css): %}
+ 	<link rel="stylesheet" href="{{ resource }}/{{ node.css}}">
