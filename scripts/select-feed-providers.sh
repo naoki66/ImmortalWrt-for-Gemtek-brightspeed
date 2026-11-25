@@ -24,10 +24,10 @@
 # Linking a package does not build it; only the configuration selects packages,
 # exactly like `./scripts/feeds install -a` does for a whole feed.
 #
-# Idempotent. A missing preferred feed is skipped with a warning rather than
-# failing: on a fresh checkout this runs before ./scripts/feeds update -a has
-# fetched the feeds. Set FEED_PATCHES_STRICT=1 (CI and
-# scripts/remote-build-worker.sh do) to turn that into a failure.
+# Idempotent. Only feeds enabled by scripts/feeds are considered; disabled feeds
+# are ignored even if an old checkout remains. An enabled but missing preferred
+# feed warns on a fresh checkout before ./scripts/feeds update -a has run. Set
+# FEED_PATCHES_STRICT=1 to turn that into a failure.
 
 set -Eeuo pipefail
 
@@ -49,13 +49,23 @@ excluded=(
 	upx
 )
 
+# Use the same parser as feeds update/install, including feeds.conf overrides,
+# src-include entries and feed flags such as --directory and --root.
+configured_feeds="$(perl ./scripts/feeds list -n)"
+
 removed=0
 selected=0
 kept=0
 absent=0
+disabled=0
 excluded_count=0
 
 for feed in "${preferred_feeds[@]}"; do
+	if ! grep -Fxq -- "$feed" <<< "$configured_feeds"; then
+		disabled=$((disabled + 1))
+		continue
+	fi
+
 	feed_dir="feeds/$feed"
 
 	if [[ ! -d "$feed_dir" ]]; then
@@ -116,4 +126,4 @@ for feed in "${preferred_feeds[@]}"; do
 	done
 done
 
-echo "Feed providers: $selected selected, $removed removed, $kept already correct, $excluded_count excluded, $absent skipped (feed absent)."
+echo "Feed providers: $selected selected, $removed removed, $kept already correct, $excluded_count excluded, $absent skipped (feed absent), $disabled disabled."

@@ -21,7 +21,8 @@
 # and is skipped), so the steady-state cost is one `git apply --check` per
 # patch file.
 #
-# A feed that has not been fetched yet is skipped with a warning, not an error:
+# Disabled feeds are ignored. An enabled feed that has not been fetched yet is
+# skipped with a warning, not an error:
 # this target runs *before* prepare-tmpinfo's own recipe, which is what creates
 # feeds/ in the first place, so on a fresh checkout the feed is legitimately
 # absent and the patched package is not in the tree either. Failing here would
@@ -41,6 +42,7 @@
 # with get_installed(), which runs `make prepare-tmpinfo` to learn what is
 # already installed, so the link has to be correct before that scan or the
 # install loop re-creates the packages link first.
+# Provider selection only considers feeds enabled by the active configuration.
 #
 # Invoked through bash on purpose: the scripts are committed as 100644, like
 # the other scripts/*.sh in this tree, so they carry no executable bit.

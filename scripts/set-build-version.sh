@@ -347,7 +347,6 @@ clean_stale_kernel_modules() {
 
 clean_stale_kernel_modules
 
-# 校正 package/feeds 下的 provider 链接：与其它 feed 同名的源包由 helloworld
-# 提供，避免 ./scripts/feeds install -a 按 feeds.conf 顺序解析成 packages 版本。
-# 脚本幂等；feed 尚未拉取时只告警（调用方设 FEED_PATCHES_STRICT=1 可改为失败）。
+# 校正已启用 feed 的 provider 链接，避免同名源包因 feeds.conf 顺序而选错来源。
+# 已删除或注释的 feed 会跳过；已启用但尚未拉取时告警，严格模式下失败。
 bash "$repo_root/scripts/select-feed-providers.sh"

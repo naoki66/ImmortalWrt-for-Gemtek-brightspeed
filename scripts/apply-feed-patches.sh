@@ -16,9 +16,9 @@
 # `./scripts/feeds update -a` / `install -a`; include/feed-patches.mk hooks it
 # into every make invocation, so a normal build does this automatically.
 #
-# A feed that has not been fetched yet is skipped with a warning rather than
-# treated as an error, because the patched package is not in the tree either.
-# Set FEED_PATCHES_STRICT=1 to turn that into a failure.
+# Disabled feeds are ignored, including any old checkout left on disk. An
+# enabled feed that has not been fetched yet is skipped with a warning rather
+# than treated as an error. Set FEED_PATCHES_STRICT=1 to turn that into a failure.
 #
 # The patch is fed to git on stdin rather than by path: `git -C <feed> apply`
 # resolves a path argument relative to the feed directory, and building an
@@ -37,13 +37,22 @@ if [[ ! -d patches/feeds ]]; then
 	exit 0
 fi
 
+# Share feeds update/install's configuration parser and override/include rules.
+configured_feeds="$(perl ./scripts/feeds list -n)"
+
 applied=0
 skipped=0
 absent=0
+disabled=0
 
 while IFS= read -r -d '' patch_file; do
 	feed_path="${patch_file#patches/feeds/}"
 	feed_name="${feed_path%%/*}"
+	if ! grep -Fxq -- "$feed_name" <<< "$configured_feeds"; then
+		disabled=$((disabled + 1))
+		continue
+	fi
+
 	feed_dir="feeds/$feed_name"
 
 	# A feed that has not been fetched yet is not a build error: the patched
@@ -76,4 +85,4 @@ while IFS= read -r -d '' patch_file; do
 	fi
 done < <(find patches/feeds -type f -name '*.patch' -print0 | sort -z)
 
-echo "Feed patches: $applied applied, $skipped already present, $absent skipped (feed absent)."
+echo "Feed patches: $applied applied, $skipped already present, $absent skipped (feed absent), $disabled skipped (feed disabled)."
