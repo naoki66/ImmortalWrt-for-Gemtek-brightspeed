@@ -67,6 +67,7 @@ run_build() {
 			make -j"$jobs" target/linux/compile V=s
 			;;
 		world)
+			bash scripts/prepare-honk-core.sh .config || return
 			if [[ -d bin/targets/airoha/an7581 ]]; then
 				find bin/targets/airoha/an7581 -mindepth 1 -delete
 			fi

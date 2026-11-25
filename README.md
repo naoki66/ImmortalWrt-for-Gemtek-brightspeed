@@ -126,9 +126,12 @@ bash scripts/fix-stale-golang-host.sh
 cp 1710.config .config          # 或 2010.config / 040.config / 040-tf.config
 make defconfig
 bash scripts/set-build-version.sh .config
+bash scripts/prepare-honk-core.sh .config
 make -j$(nproc) world 2>&1 | tee build.log
 bash scripts/summarize-build-errors.sh build.log
 ```
+
+`040.config`、`040-tf.config` 和 `2010.config` 默认预装 honk 核心、LuCI 界面和中文翻译，取消默认 PassWall。honk 使用独立的 Rust/Zig/eBPF 构建链；本地和远程构建前需按 [honk 构建说明](docs/honk.md) 安装宿主机依赖。CI 自动准备 Zig 和 bpf-linker。首次使用需填写节点或订阅后再启用服务。
 
 > [!NOTE]
 > `make defconfig` 与 `make menuconfig` 只会改写 `.config`。如果执行过这两条命令，编译前请重新执行 `bash scripts/set-build-version.sh .config`，恢复 `CONFIG_VERSION_*`、`CONFIG_TARGET_HOSTNAME`、`CONFIG_EXTRA_IMAGE_NAME` 等构建信息，再运行 `make world`。

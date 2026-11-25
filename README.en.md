@@ -126,9 +126,12 @@ bash scripts/fix-stale-golang-host.sh
 cp 1710.config .config          # or 2010.config / 040.config / 040-tf.config
 make defconfig
 bash scripts/set-build-version.sh .config
+bash scripts/prepare-honk-core.sh .config
 make -j$(nproc) world 2>&1 | tee build.log
 bash scripts/summarize-build-errors.sh build.log
 ```
+
+`040.config`, `040-tf.config`, and `2010.config` include the honk core, LuCI app, and Chinese translation by default, with PassWall deselected. honk uses a separate Rust/Zig/eBPF toolchain; install the host dependencies in the [honk build notes](docs/honk.md) before local or remote builds. CI prepares Zig and bpf-linker automatically. Configure nodes or subscriptions before enabling the service.
 
 > [!NOTE]
 > `make defconfig` and `make menuconfig` only modify `.config`. If you run either command, re-run `bash scripts/set-build-version.sh .config` before building so that `CONFIG_VERSION_*`, `CONFIG_TARGET_HOSTNAME`, `CONFIG_EXTRA_IMAGE_NAME`, and related build metadata are restored before `make world`.

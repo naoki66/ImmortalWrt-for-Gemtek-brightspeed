@@ -74,7 +74,7 @@ jobs:
       - name: Setup build environment
         run: |
           sudo apt update
-          sudo apt install -y build-essential clang gcc g++ binutils bzip2 gawk gettext git libncurses-dev libssl-dev python3 python3-setuptools rsync unzip wget xsltproc zlib1g-dev file which perl sed make
+          sudo apt install -y build-essential clang llvm libclang-dev libbpf-dev cmake pkg-config curl xz-utils zstd gcc g++ binutils bzip2 gawk gettext git libncurses-dev libssl-dev python3 python3-setuptools rsync unzip wget xsltproc zlib1g-dev file which perl sed make
 
       - name: Install feeds
         run: |
@@ -105,6 +105,34 @@ jobs:
           grep -q "^CONFIG_VERSION_PRODUCT=\"${{ steps.version.outputs.device_model }}\"" .config
           grep -q '^CONFIG_VERSION_NUMBER="' .config
           grep -E 'CONFIG_(IMAGEOPT|EXTRA_IMAGE_NAME|VERSIONOPT|VERSION_DIST|VERSION_PRODUCT|VERSION_NUMBER|VERSION_CODE|VERSION_FILENAMES|VERSION_CODE_FILENAMES)[= ]' .config
+
+      - name: Resolve honk toolchain pins
+        id: honk-toolchain
+        shell: bash
+        run: |
+          if grep -Eq '^CONFIG_PACKAGE_honk=(y|m)$' .config; then
+            bash feeds/honk/honk/honk_toolchain.sh > "$RUNNER_TEMP/honk-toolchain.env"
+            . "$RUNNER_TEMP/honk-toolchain.env"
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "zig_version=$ZIG_VERSION" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up honk Zig toolchain
+        if: steps.honk-toolchain.outputs.enabled == 'true'
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ steps.honk-toolchain.outputs.zig_version }}
+
+      - name: Prepare honk core
+        if: steps.honk-toolchain.outputs.enabled == 'true'
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/honk-toolchain.env"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/bpf-linker.tar.zst" \
+            "https://github.com/aya-rs/bpf-linker/releases/download/v${BPF_LINKER_VERSION}/bpf-linker-x86_64-unknown-linux-musl.tar.zst"
+          echo "${BPF_LINKER_SHA256}  $RUNNER_TEMP/bpf-linker.tar.zst" | sha256sum -c -
+          sudo tar --zstd -xf "$RUNNER_TEMP/bpf-linker.tar.zst" -C /usr/local/bin
+          bash scripts/prepare-honk-core.sh .config
 
       - name: Verify libffi build dependency
         run: |

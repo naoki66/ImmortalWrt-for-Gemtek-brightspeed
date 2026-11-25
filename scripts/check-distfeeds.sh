@@ -29,7 +29,7 @@ SCRIPT_DIR := \$(TOPDIR)/scripts
 include $root/include/feeds.mk
 
 # Production FEEDS_AVAILABLE is sorted. Keep that order here.
-FEEDS_AVAILABLE := app_airoha easytier glass helloworld luci luci_app_bandix onu_config openwrt_bandix packages pon_drivers pon_userspace pushbot routing telephony video
+FEEDS_AVAILABLE := app_airoha easytier glass helloworld honk luci luci_app_bandix onu_config openwrt_bandix packages pon_drivers pon_userspace pushbot routing telephony video
 
 CONFIG_PER_FEED_REPO := $per_feed
 CONFIG_BUILDBOT := $buildbot
@@ -42,6 +42,7 @@ CONFIG_FEED_app_airoha := y
 CONFIG_FEED_easytier := y
 CONFIG_FEED_glass := y
 CONFIG_FEED_helloworld := y
+CONFIG_FEED_honk := y
 CONFIG_FEED_luci_app_bandix := y
 CONFIG_FEED_onu_config := y
 CONFIG_FEED_openwrt_bandix := y
@@ -137,7 +138,7 @@ EOF
 # Device configs enable the build-only feeds. None of those names may be
 # emitted, including when the feed is commented out in feeds.conf.default
 # but still set in an older .config (glass, pon_userspace).
-for cfg in "$root"/2010.config "$root"/2010-2g.config "$root"/1710.config "$root"/040.config; do
+for cfg in "$root"/2010.config "$root"/2010-2g.config "$root"/1710.config "$root"/040.config "$root"/040-tf.config; do
 	[[ -f "$cfg" ]] || continue
 	names="$(sed -n 's/^CONFIG_FEED_\([A-Za-z0-9_]*\)=.*/\1/p' "$cfg" | sort -u | tr '\n' ' ')"
 	[[ -n "$names" ]] || fail "no CONFIG_FEED_* entries in $cfg"
@@ -163,7 +164,7 @@ all:
 	\$(call FeedSourcesAppendAPK,\$(OUT_APK))
 EOF
 	make -C "$tmp" -f "$tmp/$mode.mk" all >/dev/null
-	for blocked in app_airoha easytier glass helloworld luci_app_bandix onu_config openwrt_bandix pon_drivers pon_userspace pushbot; do
+	for blocked in app_airoha easytier glass helloworld honk luci_app_bandix onu_config openwrt_bandix pon_drivers pon_userspace pushbot; do
 		if grep -q "/${blocked}/" "$tmp/$mode.apk"; then
 			echo "check-distfeeds: $cfg still lists build-only feed $blocked" >&2
 			cat "$tmp/$mode.apk" >&2
