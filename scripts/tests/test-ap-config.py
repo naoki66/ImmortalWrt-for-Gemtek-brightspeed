@@ -45,7 +45,8 @@ with tempfile.TemporaryDirectory(prefix='ap-config-test-') as directory:
         assert server.returncode != 0, 'AP gate accepted BusyBox DHCP server'
         assert b'udhcpd' in server.stderr, server.stderr
     for package in ['dnsmasq-full', 'odhcpd-ipv6only', 'firewall4',
-                    'nftables-json', 'kmod-nft-bridge', 'kmod-nf-conntrack-bridge']:
+                    'nftables-json', 'kmod-nft-bridge', 'kmod-nf-conntrack-bridge',
+                    'luci-theme-argon', 'luci-theme-naoki66']:
         config.write_text(valid + f'\nCONFIG_PACKAGE_{package}=y\n')
         bad = subprocess.run(['bash', str(ROOT / 'scripts/check-ap-profile.sh'),
                               '--config', str(config)], capture_output=True)

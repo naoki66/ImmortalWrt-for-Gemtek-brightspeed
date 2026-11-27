@@ -70,7 +70,15 @@ EOF
 sed 's|/etc/resolv.conf|/tmp/ap-resolv.conf|g' \
  /w/package/network/config/naoki66-ap-defaults/files/99-naoki66-ap > /tmp/ap-defaults.sh
 ap=/tmp/ap-defaults.sh
+cat > /etc/config/luci <<'EOF'
+config core 'main'
+ option mediaurlbase '/luci-static/argon'
+config internal 'themes'
+ option Argon '/luci-static/argon'
+EOF
 sh "$ap"
+[ "$(uci get luci.main.mediaurlbase)" = /luci-static/bootstrap ]
+! uci -q get luci.themes.Argon
 [ "$(uci get network.lan.proto)" = dhcp ]
 [ "$(uci get network.lan.auto)" = 1 ]
 [ "$(uci get network.lan.defaultroute)" = 1 ]

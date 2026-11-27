@@ -32,7 +32,11 @@ if grep -En "^CONFIG_PACKAGE_${forbidden}=(y|m)$" "$config"; then
 	echo 'AP config contains router services' >&2
 	exit 1
 fi
-required=(base-files busybox netifd procd uci ubox naoki66-ap-defaults bridger kmod-sched-bpf kmod-sched-flower kmod-sched-act-vlan kmod-mt7996e airoha-en7581-mt7996-npu-firmware luci-app-mlo luci-app-naoki66-fancontrol luci-app-naoki66-ota ac-agent odhcp6c fwtool)
+forbidden="($forbidden|luci-theme-(argon[^ ]*|naoki66))"
+if grep -En "^CONFIG_PACKAGE_luci-theme-(argon[^ ]*|naoki66)=(y|m)$" "$config"; then
+	echo 'AP config must use the default Bootstrap theme' >&2; exit 1
+fi
+required=(base-files busybox netifd procd uci ubox naoki66-ap-defaults bridger kmod-sched-bpf kmod-sched-flower kmod-sched-act-vlan kmod-mt7996e airoha-en7581-mt7996-npu-firmware luci-theme-bootstrap luci-app-mlo luci-app-naoki66-fancontrol luci-app-naoki66-ota ac-agent odhcp6c fwtool)
 for package in "${required[@]}"; do
 	grep -Fqx "CONFIG_PACKAGE_$package=y" "$config" || {
 		echo "AP config missing $package" >&2; exit 1;

@@ -70,4 +70,10 @@ for service in dnsmasq odhcpd firewall miniupnpd; do
 done
 # Always use DNS learned on the management bridge, including restored overlays.
 ln -sf /tmp/resolv.conf.d/resolv.conf.auto /etc/resolv.conf
+# Restored Argon settings would point LuCI at assets absent from the AP image.
+if uci -q get luci.main >/dev/null; then
+	uci set luci.main.mediaurlbase='/luci-static/bootstrap'
+	uci -q delete luci.themes.Argon
+	uci commit luci
+fi
 exit 0
