@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=apk
-PKG_RELEASE:=4
+PKG_RELEASE:=5
 
 PKG_SOURCE_URL=https://gitlab.alpinelinux.org/alpine/apk-tools.git
 PKG_SOURCE_PROTO:=git
@@ -14,6 +14,7 @@ PKG_MAINTAINER:=Paul Spooren <mail@aparcar.org>
 PKG_LICENSE:=GPL-2.0-only
 PKG_LICENSE_FILES:=LICENSE
 PKG_INSTALL:=2
+PKG_CONFIG_DEPENDS:=CONFIG_APK_FULL
 
 HOST_BUILD_PREFIX:=$(STAGING_DIR_HOST)
 HOST_BUILD_DEPENDS:=lua/host
@@ -37,6 +38,18 @@ define Package/apk-mbedtls
   DEPENDS +=+libmbedtls
   VARIANT:=mbedtls
 endef
+
+define Package/apk/default/config
+	config APK_FULL
+		bool "Include APK package creation tools"
+		default y if PACKAGE_naoki66-proxy-preserve
+		help
+		  Include mkpkg so sysupgrade can save installed proxy packages for
+		  offline restoration without copying the old package database.
+endef
+
+Package/apk-mbedtls/config = $(Package/apk/default/config)
+Package/apk-openssl/config = $(Package/apk/default/config)
 
 define Package/apk-openssl
   $(Package/apk/default)
@@ -69,7 +82,7 @@ MESON_HOST_ARGS += \
 MESON_ARGS += \
 	$(MESON_COMMON_ARGS) \
 	-Dcrypto_backend=$(BUILD_VARIANT) \
-	-Dminimal=true
+	-Dminimal=$(if $(CONFIG_APK_FULL),false,true)
 
 define Package/apk/conffiles
 /etc/apk/repositories.d/customfeeds.list

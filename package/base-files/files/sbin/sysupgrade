@@ -270,13 +270,29 @@ create_backup_archive() {
 	local conf_tar="$1"
 	local disabled
 	local err
+	local proxy_backup=""
 
 	[ "$(rootfs_type)" = "tmpfs" ] && {
 		echo "Cannot save config while running from ramdisk." >&2
 		ask_bool 0 "Abort" && exit
 		return 0
 	}
-	run_hooks "$CONFFILES" $sysupgrade_init_conffiles
+	# This must execute on the running firmware, before the overlay is erased.
+	if [ -x /usr/libexec/naoki66-proxy-preserve ] &&
+		/usr/libexec/naoki66-proxy-preserve present; then
+		proxy_backup="$(mktemp /tmp/sysupgrade-proxy.XXXXXX)" || return 1
+		if ! /usr/libexec/naoki66-proxy-preserve backup "$proxy_backup"; then
+			rm -f "$proxy_backup"
+			echo "Failed to preserve proxy packages; refusing to upgrade." >&2
+			return 1
+		fi
+	fi
+	if ! run_hooks "$CONFFILES" $sysupgrade_init_conffiles; then
+		rm -f "$CONFFILES"
+		[ -z "$proxy_backup" ] || rm -f "$proxy_backup"
+		echo "Failed to collect configuration files; refusing to upgrade." >&2
+		return 1
+	fi
 	ask_bool 0 "Edit config file list" && vi "$CONFFILES"
 
 	[ "$conf_tar" != "-" ] || conf_tar=""
@@ -287,6 +303,9 @@ create_backup_archive() {
 	set -o pipefail
 	{
 		local ret=0
+		if [ -n "$proxy_backup" ]; then
+			tar_print_file /etc/backup/naoki66-proxy.tar "$proxy_backup" || ret=1
+		fi
 
 		if [ $ret -eq 0 ]; then
 			for service in /etc/init.d/*; do
@@ -338,13 +357,21 @@ create_backup_archive() {
 	fi
 
 	rm -f "$CONFFILES"
+	[ -z "$proxy_backup" ] || rm -f "$proxy_backup"
 
 	return "$err"
 }
 
 if [ $CONF_BACKUP_LIST -eq 1 ]; then
-	run_hooks "$CONFFILES" $sysupgrade_init_conffiles
+	if ! run_hooks "$CONFFILES" $sysupgrade_init_conffiles; then
+		rm -f "$CONFFILES"
+		exit 1
+	fi
 	[ "$SAVE_INSTALLED_PKGS" -eq 1 ] && echo ${INSTALLED_PACKAGES} >> "$CONFFILES"
+	if [ -x /usr/libexec/naoki66-proxy-preserve ] &&
+		/usr/libexec/naoki66-proxy-preserve present; then
+		echo /etc/backup/naoki66-proxy.tar >> "$CONFFILES"
+	fi
 	cat "$CONFFILES"
 	rm -f "$CONFFILES"
 	exit 0

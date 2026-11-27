@@ -6,8 +6,8 @@ index ec43d3c..a1aaae8 100644
  
  LUCI_NAME:=luci-app-naoki66-ota
  PKG_VERSION:=1.0.0
--PKG_RELEASE:=4
-+PKG_RELEASE:=5
+-PKG_RELEASE:=5
++PKG_RELEASE:=6
  PKG_LICENSE:=Apache-2.0
  LUCI_MAINTAINER:=naoki66 <naoki66@qq.com>
  
@@ -19,7 +19,7 @@ index ec43d3c..a1aaae8 100644
 +	+uclient-fetch +ca-bundle +flock +fwtool
  
  define Build/Prepare/luci-app-naoki66-ota
- 	chmod 0755 $(PKG_BUILD_DIR)/root/usr/libexec/rpcd/luci.naoki66_ota $(PKG_BUILD_DIR)/root/usr/libexec/naoki66-ota-fetch $(PKG_BUILD_DIR)/root/usr/libexec/naoki66-ota-mirror
+ 	chmod 0755 $(PKG_BUILD_DIR)/root/usr/libexec/rpcd/luci.naoki66_proxy_preserve
 diff --git a/luci-app-naoki66-ota/root/usr/libexec/rpcd/luci.naoki66_ota b/luci-app-naoki66-ota/root/usr/libexec/rpcd/luci.naoki66_ota
 index 3cc2469..0f69c91 100755
 --- a/luci-app-naoki66-ota/root/usr/libexec/rpcd/luci.naoki66_ota

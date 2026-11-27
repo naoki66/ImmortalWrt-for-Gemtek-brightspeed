@@ -10,9 +10,17 @@
 
 不需要拆成两个 feed，也不需要 `--directory` 或 `--root`。这两个选项会限制扫描范围；普通 `src-git honk ...` 可以发现两个包。`luci-i18n-honk-zh-cn` 由 LuCI 的 `luci.mk` 根据 `po/zh_Hans/honk.po` 生成。
 
-三个种子配置启用 `honk`、`luci-app-honk`、`luci-i18n-honk-zh-cn`，使用已启用的 `CONFIG_KERNEL_DEBUG_INFO_BTF=y`，选择 `CONFIG_HONK_USE_KERNEL_BTF=y`，无需额外的 `vmlinux-btf` 包。所需的 `kmod-sched-core`、`kmod-sched-bpf`、`kmod-veth`、`kmod-nft-queue`、GeoIP/Geosite、`rpcd-mod-ucode` 和 `unzip` 原本已选中。
+四个路由版种子配置（`1710.config`、`2010.config`、`040.config`、`040-tf.config`）启用 `honk`、`luci-app-honk`、`luci-i18n-honk-zh-cn`，使用已启用的 `CONFIG_KERNEL_DEBUG_INFO_BTF=y`，选择 `CONFIG_HONK_USE_KERNEL_BTF=y`，无需额外的 `vmlinux-btf` 包。所需的 `kmod-sched-core`、`kmod-sched-bpf`、`kmod-veth`、`kmod-nft-queue`、GeoIP/Geosite、`rpcd-mod-ucode` 和 `unzip` 一并选择。
 
 PassWall 主包、中文翻译及 `luci-app-passwall_INCLUDE_*` 选项已取消默认选择。其他独立选中的代理工具保持各自配置。
+
+## 保留配置升级
+
+从本版本开始，路由版内置 `naoki66-proxy-preserve`，并通过 `CONFIG_APK_FULL=y` 提供本地 APK 打包工具。设置页集成在 `luci-app-naoki66-ota` 的「系统 → 在线升级 → 升级保留」标签中，只显示总开关、预填的额外路径文本框和通用恢复状态。软件快照在底层自动处理，用户可直接修改需要额外保留的文件或目录。
+
+本版本继续预装 honk 和 OpenClash，让用户正常保留配置升级到此版本。用户下一次升级时，旧系统即可自动制作软件快照，之后的路由版可以取消代理软件预装，但必须继续内置保留组件及匹配新内核的相关模块和 BTF。没有保留入口的更早版本直接刷入精简版，无法补回未备份的软件。AP 版不启用本功能。
+
+固件仓库保留 `/sbin/sysupgrade` 备份入口及二进制 tar 成员支持；软件快照、离线恢复和配置规则位于应用 feed 的核心包中，LuCI 设置页与状态 RPC 随 OTA 包安装。设置页会检查升级入口与打包工具是否就绪。只安装应用包不能给旧固件补齐 sysupgrade 入口；发布前应确认 feeds 已包含核心包及新版 OTA 包，生成配置和镜像清单均包含它们。
 
 ## 宿主机准备
 

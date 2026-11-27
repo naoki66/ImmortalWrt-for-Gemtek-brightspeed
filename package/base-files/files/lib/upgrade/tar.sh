@@ -11,14 +11,13 @@ __tar_print_padding() {
 	dd if=/dev/zero bs=1 count=$1 2>/dev/null
 }
 
-tar_print_member() {
+__tar_print_header() {
 	local name="$1"
-	local content="$2"
+	local size="$2"
 	local mtime="${3:-$(date +%s)}"
-	local mode=644
+	local mode="${4:-644}"
 	local uid=0
 	local gid=0
-	local size=${#content}
 	local type=0
 	local link=""
 	local username="root"
@@ -60,10 +59,24 @@ tar_print_member() {
 	# print member header, padded to 512 byte
 	printf '%s%06o\0 %s' "$header1" $checksum "$header2" | tr '\1' '\0'
 	__tar_print_padding 183
+}
+
+tar_print_member() {
+	local content="$2"
+	local size=${#content}
+	__tar_print_header "$1" "$size" "${3:-}" || return 1
 
 	# print content data, padded to multiple of 512 byte
 	printf "%s" "$content"
-	__tar_print_padding $((512 - (size % 512)))
+	__tar_print_padding $(((512 - (size % 512)) % 512))
+}
+
+# Stream a binary file without putting its contents in a shell variable.
+tar_print_file() {
+	local size="$(wc -c < "$2")"
+	__tar_print_header "$1" "$size" "$(date -r "$2" +%s)" 600 || return 1
+	cat "$2" || return 1
+	__tar_print_padding $(((512 - (size % 512)) % 512))
 }
 
 tar_print_trailer() {
