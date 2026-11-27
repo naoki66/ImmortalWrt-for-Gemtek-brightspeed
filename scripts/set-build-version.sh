@@ -166,6 +166,10 @@ build_id="${BUILD_ID:-${build_date}-${repo_commit}-${upstream_commit}}"
 version_number="${VERSION_NUMBER:-${build_date}-${repo_commit}}"
 version_code="${VERSION_CODE:-${build_id}}"
 extra_image_name="${EXTRA_IMAGE_NAME:-}"
+if grep -Fqx 'CONFIG_PACKAGE_naoki66-ap-defaults=y' "$config_file"; then
+	# Keep AP outside the old OTA filename grammar so old router clients skip it.
+	extra_image_name=ap
+fi
 
 if is_true "$version_filenames"; then
 	cfg_version_filenames='CONFIG_VERSION_FILENAMES=y'

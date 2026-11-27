@@ -10,6 +10,7 @@ on:
         type: choice
         options:
           - 1710.config
+          - 1710-ap.config
           - 2010.config
       release_type:
         description: 'Release Type'
@@ -65,10 +66,12 @@ jobs:
           echo "version_code=$version_code" >> $GITHUB_OUTPUT
           case '${{ inputs.config_seed }}' in
             1710.config) device_model=XR1710G ;;
+            1710-ap.config) device_model=XR1710G-AP ;;
             2010.config) device_model=XG2010G ;;
             *) echo "Unsupported config seed: ${{ inputs.config_seed }}" >&2; exit 1 ;;
           esac
           echo "device_model=$device_model" >> $GITHUB_OUTPUT
+          echo "device_product=${device_model%-AP}" >> $GITHUB_OUTPUT
           echo "Build version: ImmortalWrt-for-Gemtek-brightspeed $device_model $version_number"
 
       - name: Setup build environment
@@ -88,9 +91,19 @@ jobs:
       - name: Apply feed patches
         run: FEED_PATCHES_STRICT=1 bash scripts/apply-feed-patches.sh
 
+      - name: Verify AP defaults and OTA isolation
+        run: |
+          python3 scripts/tests/test-ap-config.py
+          python3 scripts/tests/test-ap-ota.py feeds/naoki66_app
+          node feeds/naoki66_app/test-config-policy.js --strict
+          node feeds/naoki66_app/test-version-order.js --strict
+          docker run --rm --network=none -v "$PWD:/w:ro" \
+            immortalwrt/rootfs:x86-generic-openwrt-24.10 \
+            sh /w/scripts/tests/test-ap-defaults.sh
+
       - name: Configure
         run: |
-          cp '${{ inputs.config_seed }}' .config
+          bash scripts/prepare-firmware-config.sh '${{ inputs.config_seed }}' .config
           # 先让 defconfig 补齐/校正配置，再写入版本字段，避免被默认值覆盖
           make defconfig
           BUILD_DATE='${{ steps.version.outputs.date }}' \
@@ -101,8 +114,9 @@ jobs:
           bash scripts/set-build-version.sh .config
           bash scripts/check-distfeeds.sh
           bash scripts/check-gemtek-profile-isolation.sh --config .config
+          bash scripts/check-ap-profile.sh --config .config
           grep -q '^CONFIG_VERSION_DIST="ImmortalWrt naoki66 ' .config
-          grep -q "^CONFIG_VERSION_PRODUCT=\"${{ steps.version.outputs.device_model }}\"" .config
+          grep -q "^CONFIG_VERSION_PRODUCT=\"${{ steps.version.outputs.device_product }}\"" .config
           grep -q '^CONFIG_VERSION_NUMBER="' .config
           grep -E 'CONFIG_(IMAGEOPT|EXTRA_IMAGE_NAME|VERSIONOPT|VERSION_DIST|VERSION_PRODUCT|VERSION_NUMBER|VERSION_CODE|VERSION_FILENAMES|VERSION_CODE_FILENAMES)[= ]' .config
 
@@ -191,6 +205,7 @@ jobs:
           manifest=$(find bin/targets/airoha/an7581 -maxdepth 1 -type f -name '*manifest' -print -quit)
           test -n "$kernel_config"
           test -n "$manifest"
+          bash scripts/check-ap-profile.sh --config .config --manifest "$manifest"
           bash scripts/check-gemtek-profile-isolation.sh \
             --config .config \
             --kernel-config "$kernel_config" \

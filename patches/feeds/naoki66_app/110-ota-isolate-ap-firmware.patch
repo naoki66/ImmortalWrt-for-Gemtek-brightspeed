@@ -1,0 +1,306 @@
+diff --git a/luci-app-naoki66-ota/Makefile b/luci-app-naoki66-ota/Makefile
+index ec43d3c..a1aaae8 100644
+--- a/luci-app-naoki66-ota/Makefile
++++ b/luci-app-naoki66-ota/Makefile
+@@ -4,7 +4,7 @@ include $(TOPDIR)/rules.mk
+ 
+ LUCI_NAME:=luci-app-naoki66-ota
+ PKG_VERSION:=1.0.0
+-PKG_RELEASE:=4
++PKG_RELEASE:=5
+ PKG_LICENSE:=Apache-2.0
+ LUCI_MAINTAINER:=naoki66 <naoki66@qq.com>
+ 
+@@ -21,7 +21,7 @@ LUCI_DESCRIPTION:=Checks the naoki66 firmware releases for the newest image that
+ # ca-bundle trust store (all four seed configs select libustream-openssl and
+ # ca-bundle). sha256sum comes from busybox and is already enabled in the seeds.
+ LUCI_DEPENDS:=+luci-base +rpcd +ucode +ucode-mod-fs +ucode-mod-uci \
+-	+uclient-fetch +ca-bundle +flock
++	+uclient-fetch +ca-bundle +flock +fwtool
+ 
+ define Build/Prepare/luci-app-naoki66-ota
+ 	chmod 0755 $(PKG_BUILD_DIR)/root/usr/libexec/rpcd/luci.naoki66_ota $(PKG_BUILD_DIR)/root/usr/libexec/naoki66-ota-fetch $(PKG_BUILD_DIR)/root/usr/libexec/naoki66-ota-mirror
+diff --git a/luci-app-naoki66-ota/root/usr/libexec/rpcd/luci.naoki66_ota b/luci-app-naoki66-ota/root/usr/libexec/rpcd/luci.naoki66_ota
+index 3cc2469..0f69c91 100755
+--- a/luci-app-naoki66-ota/root/usr/libexec/rpcd/luci.naoki66_ota
++++ b/luci-app-naoki66-ota/root/usr/libexec/rpcd/luci.naoki66_ota
+@@ -98,7 +98,35 @@ const DEVICE_SEEDS = {
+ 	'nokia_xg-040g-tf-ubi': '040-tf.config'
+ };
+ 
+-const IMAGE_RE = /-([0-9]{8})-([0-9a-f]{6,40})-airoha-an7581-([a-z0-9_-]+)-squashfs-sysupgrade\.itb$/;
++const IMAGE_RE = /-([0-9]{8})-([0-9a-f]{6,40})(-ap)?-airoha-an7581-([a-z0-9_-]+)-squashfs-sysupgrade\.itb$/;
++const VARIANT_FILE = '/usr/share/naoki66-firmware/variant';
++
++/* --- BEGIN firmware-variant --- */
++function firmware_variant() {
++	/* Never trust a restored overlay or mutable UCI option as image identity.
++	 * Older router images have no marker. Unknown markers fail closed. */
++	const marker = readfile('/rom' + VARIANT_FILE);
++	return marker == null ? 'router' : trim(marker);
++}
++
++function matches_firmware(name, cur) {
++	const m = match(name ?? '', IMAGE_RE);
++	return (cur.variant === 'ap' || cur.variant === 'router') && m &&
++		m[4] === cur.token && (m[3] ? 'ap' : 'router') === cur.variant;
++}
++
++function checksum_seed(cur) {
++	return cur.variant === 'ap' ? '1710-ap.config' : DEVICE_SEEDS[cur.token];
++}
++
++function image_metadata_matches(meta, cur) {
++	/* Legacy images without a variant are router-only. Renaming one to AP
++	 * never makes it eligible. The normal sysupgrade check still owns layout
++	 * and board compatibility, including its existing force rules. */
++	return type(meta) === 'object' &&
++		(meta.firmware_variant ?? 'router') === cur.variant;
++}
++/* --- END firmware-variant --- */
+ const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+ const SHA_RE = /^([0-9a-f]{64})\s+\*?(.+)$/;
+ 
+@@ -371,6 +399,7 @@ function device_info() {
+ 
+ 	return {
+ 		board: board,
++		variant: firmware_variant(),
+ 		token: replace(board, ',', '_'),
+ 		model: trim(readfile('/tmp/sysinfo/model') ?? (rel.DISTRIB_PRODUCT ?? '')),
+ 		description: rel.DISTRIB_DESCRIPTION ?? '',
+@@ -583,12 +612,15 @@ function release_sha256(release, asset_name, seed) {
+ 	return null;
+ }
+ 
++
+ /* Re-evaluate cached notes locally after a package update/config restore. A
+  * snapshot for a different running image must never advertise its old verdict. */
+ function prepare_cache(cached, cur) {
+ 	const previous = cached?.data?.current;
+ 
+-	if (!previous || previous.version !== cur.version || previous.token !== cur.token)
++	if (!previous || previous.version !== cur.version || previous.token !== cur.token ||
++	    (previous.variant ?? 'router') !== cur.variant ||
++	    (cached.data.latest && !matches_firmware(cached.data.latest.name, cur)))
+ 		return null;
+ 
+ 	cached.data.current = cur;
+@@ -673,10 +705,11 @@ function collect_release(repo, api, cur, token) {
+ 			const asset = assets[j];
+ 			const m = match(asset.name ?? '', IMAGE_RE);
+ 
+-			if (!m || m[3] !== token)
++			if (!m || !matches_firmware(asset.name, cur))
+ 				continue;
+ 
+ 			push(cands, {
++				variant: cur.variant,
+ 				date: m[1],
+ 				commit: m[2],
+ 				version: m[1] + '-' + m[2],
+@@ -700,7 +733,7 @@ function collect_release(repo, api, cur, token) {
+ 	const latest_release = picked.index >= 0 ? owners[picked.index] : null;
+ 
+ 	if (latest && !latest.sha256)
+-		latest.sha256 = release_sha256(latest_release ?? {}, latest.name, DEVICE_SEEDS[token]);
++		latest.sha256 = release_sha256(latest_release ?? {}, latest.name, checksum_seed(cur));
+ 
+ 	apply_config_policy(latest, cur);
+ 
+@@ -799,7 +832,7 @@ function check(force, background) {
+ 	const token = cur.token;
+ 	const enabled = cfg('enabled', '1') === '1';
+ 
+-	if (!DEVICE_SEEDS[token]) {
++	if (!DEVICE_SEEDS[token] || (cur.variant !== 'ap' && cur.variant !== 'router')) {
+ 		return {
+ 			ok: false,
+ 			enabled: enabled,
+@@ -929,7 +962,7 @@ function check(force, background) {
+ 		source: got.source,
+ 		unknown_current: !cur.date,
+ 		release_url: sprintf('https://github.com/%s/releases', repo),
+-		seed: DEVICE_SEEDS[token]
++		seed: checksum_seed(cur)
+ 	};
+ 
+ 	write_json_file(CACHE_FILE, { checked_at: now, data: data });
+@@ -1002,7 +1035,7 @@ function notice(allow_persist) {
+ 	const cur = device_info();
+ 	const enabled = cfg('enabled', '1') === '1';
+ 
+-	if (!DEVICE_SEEDS[cur.token]) {
++	if (!DEVICE_SEEDS[cur.token] || (cur.variant !== 'ap' && cur.variant !== 'router')) {
+ 		return {
+ 			ok: false,
+ 			enabled: enabled,
+@@ -1119,6 +1152,10 @@ function download(params) {
+ 		return { ok: false, error: st.error ?? '没有可下载的固件' };
+ 
+ 	const latest = st.latest;
++	const cur = device_info();
++	if (!matches_firmware(latest.name, cur) ||
++	    !match(latest.sha256 ?? '', /^[0-9a-f]{64}$/))
++		return { ok: false, error: '固件类型或 SHA256 无效，已停止 OTA，请重新检查更新' };
+ 	/* Bind the user's keep/reset choice to the image and warning they saw.
+ 	 * A background refresh must not silently replace that decision. */
+ 	if (params?.name !== latest.name || type(params?.wipe) !== 'bool' || params.wipe !== latest.wipe)
+@@ -1145,6 +1182,7 @@ function download(params) {
+ 
+ 	const state = {
+ 		state: 'downloading',
++		variant: cur.variant,
+ 		name: latest.name,
+ 		version: latest.version,
+ 		url: url,
+@@ -1337,16 +1375,12 @@ function cancel() {
+ 	return { ok: true };
+ }
+ 
+-/* Record the source configuration, not the target image. A forced keep of an
+- * unknown legacy configuration writes 0; a fresh/wiped target boots with the
+- * epoch shipped in its own image. This file is included by keep.d. */
++/* Define before upgrade(): ucode captures functions at declaration time. */
+ function preserve_config_epoch() {
+ 	const epoch = device_info().config_epoch;
+ 	const value = '' + (epoch ?? 0) + '\n';
+-
+ 	try {
+ 		writefile(CONFIG_EPOCH_FILE, value);
+-
+ 		return readfile(CONFIG_EPOCH_FILE) === value;
+ 	}
+ 	catch (e) {
+@@ -1360,6 +1394,26 @@ function upgrade(params) {
+ 	if (st.state !== 'done')
+ 		return { ok: false, error: '固件尚未下载完成' };
+ 
++	const cur = device_info();
++	if (st.variant !== cur.variant || !matches_firmware(st.name, cur) ||
++	    st.path !== DOWNLOAD_DIR + '/' + st.name ||
++	    !match(st.sha256 ?? '', /^[0-9a-f]{64}$/))
++		return { ok: false, error: '固件类型或设备不匹配，请重新下载对应版本' };
++	/* Rehash the actual file and inspect its embedded identity immediately
++	 * before flashing; a stale result file or renamed image is insufficient. */
++	const hashfd = popen('sha256sum ' + shellquote(st.path), 'r');
++	const hash = hashfd ? split(trim(hashfd.read('all') ?? ''), /\s+/)[0] : '';
++	if (hashfd) hashfd.close();
++	if (hash !== st.sha256)
++		return { ok: false, error: '固件 SHA256 校验失败，请重新下载' };
++	const metafd = popen('fwtool -q -i /dev/stdout ' + shellquote(st.path), 'r');
++	const rawmeta = metafd ? metafd.read('all') : null;
++	if (metafd) metafd.close();
++	let meta = null;
++	try { meta = json(rawmeta ?? ''); } catch (e) { meta = null; }
++	if (!image_metadata_matches(meta, cur))
++		return { ok: false, error: '固件内嵌类型不匹配，已停止 OTA' };
++
+ 	if (st.policy_version !== 1 || type(st.config_policy) !== 'object')
+ 		return { ok: false, error: '升级兼容性规则已更新，请重新下载固件后再升级' };
+ 
+@@ -1374,10 +1428,15 @@ function upgrade(params) {
+ 	const declined = params?.keep_config === false || params?.keep_config === 0 ||
+ 		params?.keep_config === '0' || params?.keep_config === 'false';
+ 	const keep = forced ? true : (policy.wipe ? false : !declined);
++	const flag = keep ? '' : '-n ';
++	const testfd = popen('/sbin/sysupgrade -T ' + flag + shellquote(st.path) + ' >/dev/null 2>&1; echo $?', 'r');
++	const testcode = testfd ? trim(testfd.read('all') ?? '') : '';
++	if (testfd) testfd.close();
++	if (testcode !== '0')
++		return { ok: false, error: '固件未通过设备及分区兼容性检查，已停止 OTA' };
+ 
+ 	if (keep && !preserve_config_epoch())
+ 		return { ok: false, error: '无法记录当前配置兼容代号，已停止升级，请重试或选择不保留配置' };
+-	const flag = keep ? '' : '-n ';
+ 	const cmd = sprintf('/sbin/sysupgrade %s%s >/tmp/naoki66-ota-upgrade.log 2>&1 &',
+ 		flag, shellquote(st.path));
+ 	const fd = popen(cmd, 'r');
+diff --git a/test-config-policy.js b/test-config-policy.js
+index 5618192..55be1e7 100644
+--- a/test-config-policy.js
++++ b/test-config-policy.js
+@@ -109,6 +109,7 @@ if (require.main === module) {
+ 	const deps = {
+ 		...builtins, ...policy, CONFIG_EPOCH_FILE: stamp,
+ 		readfile: name => files[name] ?? null,
++		firmware_variant: () => 'router',
+ 		release_info: () => ({ DISTRIB_RELEASE: '20261125-aaaaaa1' })
+ 	};
+ 	const deviceInfo = evaluate(functionSource('device_info'), deps, 'device_info');
+@@ -131,9 +132,11 @@ if (require.main === module) {
+ 		assert.equal(deviceInfo().config_epoch, null);
+ 	});
+ 
+-	const prepareCache = evaluate(functionSource('prepare_cache'), policy, 'prepare_cache');
++	const prepareCache = evaluate(functionSource('prepare_cache'), {
++		...policy, matches_firmware: () => true
++	}, 'prepare_cache');
+ 	test('旧缓存按当前配置重新判断，不能沿用旧 wipe=false', () => {
+-		const current = { version: 'A', token: 'dev', config_epoch: null };
++		const current = { version: 'A', token: 'dev', variant: 'router', config_epoch: null };
+ 		const cached = { data: { current, latest: { notes: epoch1, wipe: false } } };
+ 		assert.equal(prepareCache(cached, current).data.latest.wipe, true);
+ 	});
+@@ -168,13 +171,15 @@ if (require.main === module) {
+ 		assert.equal(preserve(), false);
+ 	});
+ 
+-	let advertised = { name: 'image-C.itb', notes: epoch1, wipe: false, url: 'https://example.test/image-C.itb' };
++	const sha = 'a'.repeat(64);
++	let advertised = { name: 'image-C.itb', sha256: sha, notes: epoch1, wipe: false, url: 'https://example.test/image-C.itb' };
+ 	let snapshot = null;
+ 	let downloadStarts = 0;
+ 	const download = evaluate(functionSource('download'), {
+ 		...builtins, ...policy,
+ 		read_json_file: () => null,
+ 		check: () => ({ ok: true, latest: advertised }),
++		device_info: () => ({ variant: 'router' }), matches_firmware: () => true,
+ 		cfg: () => '',
+ 		mirror_url: url => url,
+ 		mirror_family: () => '0',
+@@ -205,18 +210,28 @@ if (require.main === module) {
+ 		assert.equal(downloadStarts, 1);
+ 	});
+ 
+-	let state = { state: 'done', path: '/tmp/image.itb', policy_version: 1, config_policy: meta(epoch1) };
++	let state = { state: 'done', name: 'image.itb', path: '/tmp/image.itb', variant: 'router', sha256: sha, policy_version: 1, config_policy: meta(epoch1) };
+ 	let commands = [];
+ 	let preserves = 0;
+ 	let preserveOk = true;
+ 	const upgrade = evaluate(functionSource('upgrade'), {
+ 		...builtins, ...policy,
+ 		download_status: () => state,
+-		device_info: () => ({ config_epoch: currentEpoch }),
++		device_info: () => ({ config_epoch: currentEpoch, variant: 'router' }),
++		DOWNLOAD_DIR: '/tmp', matches_firmware: () => true,
++		image_metadata_matches: () => true, json: JSON.parse,
+ 		preserve_config_epoch: () => { preserves++; return preserveOk; },
+ 		shellquote: value => "'" + value + "'",
+ 		sprintf: (format, ...args) => format.replace(/%s/g, () => args.shift()),
+-		popen: command => { commands.push(command); return { close() {} }; }
++		popen: command => {
++			if (command.startsWith('sha256sum '))
++				return { read: () => sha + '  image.itb', close() {} };
++			if (command.startsWith('fwtool '))
++				return { read: () => '{}', close() {} };
++			if (command.startsWith('/sbin/sysupgrade -T '))
++				return { read: () => '0', close() {} };
++			commands.push(command); return { close() {} };
++		}
+ 	}, 'upgrade');
+ 	test('刷写前发现新增重置要求时必须重新确认', () => {
+ 		currentEpoch = null;
+diff --git a/test-version-order.js b/test-version-order.js
+index 9b2f8de..3664e3f 100644
+--- a/test-version-order.js
++++ b/test-version-order.js
+@@ -351,6 +351,8 @@ function makeCollect(payload, shaCalls) {
+ 		MIRRORS: [],
+ 		IMAGE_RE: API_IMAGE_RE,
+ 		DEVICE_SEEDS: SEEDS,
++		matches_firmware: name => API_IMAGE_RE.test(name),
++		checksum_seed: () => SEEDS[DEV],
+ 		cfg: (n, fallback) => fallback,
+ 		http_get: (url) => String(url).includes('/releases?per_page=20')
+ 			? JSON.stringify(payload) : (SHA_TEXT + '  dummy'),

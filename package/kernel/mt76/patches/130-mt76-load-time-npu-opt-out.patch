@@ -1,5 +1,20 @@
-Subject: [PATCH] mt76: add load-time NPU WLAN opt-out for diagnosis
-Upstream-Status: Inappropriate [local controlled comparison switch]
+Subject: [PATCH] mt76: add load-time NPU controls and XR1710G TX mapping
+Upstream-Status: Inappropriate [board-specific NPU policy and diagnosis]
+
+Keep the NPU opt-out and add an XR1710G-only TX offload mapping shared by
+router and AP builds. Align PPE/NPU TX selection with the existing
+BAND0_PCIE1 and shared BAND1/BAND2 host queues: 2.4GHz uses hif2 (SoC
+PCIe2 Gen2 x1), while 5GHz/6GHz use the main HIF (SoC PCIe0 Gen3 x2).
+
+Limit the new default to MT7996 with an active NPU, both HIFs, and either
+XR1710G layout. Preserve upstream behavior for other boards and WED.
+Accept only map 0 (upstream) and map 2 (aligned) at module load time;
+changing live forward-path metadata would leave existing PPE flows on
+their previous mapping. Mode 1 from the reference patch is omitted since
+it does not match the existing host TX queue layout.
+
+This changes NPU TX forward-path metadata, not RX/RRO routing. Hardware
+validation of the new mapping and throughput remains required.
 
 --- a/npu.c
 +++ b/npu.c
@@ -26,3 +41,72 @@ Upstream-Status: Inappropriate [local controlled comparison switch]
  	mutex_lock(&dev->mutex);
  
  	npu = airoha_npu_get(dev->dev);
+--- a/mt7996/main.c
++++ b/mt7996/main.c
+@@ -3,10 +3,52 @@
+  * Copyright (C) 2022 MediaTek Inc.
+  */
+ 
++#include <linux/of.h>
++
+ #include "mt7996.h"
+ #include "mcu.h"
+ #include "mac.h"
+ 
++static unsigned int npu_tx_band_map = 2;
++
++static int mt7996_npu_tx_band_map_set(const char *val,
++				     const struct kernel_param *kp)
++{
++	unsigned int map;
++	int ret;
++
++	ret = kstrtouint(val, 0, &map);
++	if (ret)
++		return ret;
++	if (map != 0 && map != 2)
++		return -EINVAL;
++
++	*(unsigned int *)kp->arg = map;
++	return 0;
++}
++
++static const struct kernel_param_ops mt7996_npu_tx_band_map_ops = {
++	.set = mt7996_npu_tx_band_map_set,
++	.get = param_get_uint,
++};
++module_param_cb(npu_tx_band_map, &mt7996_npu_tx_band_map_ops,
++		&npu_tx_band_map, 0444);
++MODULE_PARM_DESC(npu_tx_band_map,
++		 "XR1710G NPU TX map: 0=upstream, 2=5G+6G on main HIF (load-time only)");
++
++static u8 mt7996_npu_tx_wdma_idx(struct mt7996_dev *dev, u8 band, u8 band_idx)
++{
++	/* NPU TX interface 0 targets the main HIF ring; interface 2 (NBQ 1)
++	 * targets hif2. Match the BAND0_PCIE1 and shared BAND1/2 host TX setup.
++	 */
++	if (npu_tx_band_map == 2 && dev->hif2 &&
++	    (of_machine_is_compatible("gemtek,xr1710g") ||
++	     of_machine_is_compatible("gemtek,xr1710g-ubi")))
++		return band == MT_BAND0 ? 1 : 0;
++
++	return band == MT_BAND2 ? 1 : band_idx;
++}
++
+ int mt7996_run(struct mt7996_phy *phy)
+ {
+ 	struct mt7996_dev *dev = phy->dev;
+@@ -3267,9 +3309,10 @@
+ 		path->mtk_wdma.wdma_idx = wed->wdma_idx;
+ 	else
+ #endif
+-	if (is_mt7996(&dev->mt76) && mt76_npu_device_active(&dev->mt76) &&
+-	    msta_link->wcid.phy_idx == MT_BAND2)
+-		path->mtk_wdma.wdma_idx = 1;
++	if (is_mt7996(&dev->mt76) && mt76_npu_device_active(&dev->mt76))
++		path->mtk_wdma.wdma_idx =
++			mt7996_npu_tx_wdma_idx(dev, msta_link->wcid.phy_idx,
++					     link->mt76.band_idx);
+ 	else
+ 		path->mtk_wdma.wdma_idx = link->mt76.band_idx;
+ 	path->mtk_wdma.bss = link->mt76.idx;

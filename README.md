@@ -20,6 +20,7 @@
 | 设备 | 定位 | 种子配置 | 当前启用的 profile | 引导方式 / 状态 | 默认管理地址 |
 |------|------|----------|--------------------|------------------|--------------|
 | XR1710G（原厂 U-Boot 分区 + chainloader） | 10G Wi-Fi 7 路由器 | [`1710.config`](1710.config) | `gemtek_xr1710g` | [naoki66/Gemtek-brightspeed-chainloader](https://github.com/naoki66/Gemtek-brightspeed-chainloader) | `http://192.168.50.1` |
+| XR1710G 纯 AP（原厂 U-Boot 分区 + chainloader） | Wi-Fi 7 二层桥接 AP | [`1710-ap.config`](1710-ap.config) 覆盖层 | `gemtek_xr1710g` | 同上 | 上级 DHCP 分配 |
 | XR1710G（OpenWrt U-Boot UBI 布局） | 整盘 UBI 引导方案 | [`1710.config`](1710.config) | profile 已定义，种子配置未启用 | **暂未完成：缺少 trueKey** | `http://192.168.50.1` |
 | XG2010G（1 GiB / 2 GiB 自适应） | XG(S)-PON 网关 | [`2010.config`](2010.config) | `gemtek_xg2010g-ubi` | [naoki66/uboot-an758x](https://github.com/naoki66/uboot-an758x) | `http://192.168.1.1` |
 | Nokia XG-040G-MD / XG-040G-TF（UBI，512 MiB / 1 GiB 自适应） | 附加设备配置 | [`040.config`](040.config) / [`040-tf.config`](040-tf.config) | 各自独立配置，CI 不提供 | [naoki66/uboot-an758x](https://github.com/naoki66/uboot-an758x) | `http://192.168.1.1` |
@@ -123,7 +124,7 @@ cd ImmortalWrt-for-Gemtek-brightspeed
 ./scripts/feeds update -a
 ./scripts/feeds install -a
 bash scripts/fix-stale-golang-host.sh
-cp 1710.config .config          # 或 2010.config / 040.config / 040-tf.config
+bash scripts/prepare-firmware-config.sh 1710.config .config  # 或 1710-ap.config / 2010.config / 040.config / 040-tf.config
 make defconfig
 bash scripts/set-build-version.sh .config
 bash scripts/prepare-honk-core.sh .config
@@ -132,6 +133,8 @@ bash scripts/summarize-build-errors.sh build.log
 ```
 
 `040.config`、`040-tf.config` 和 `2010.config` 默认预装 honk 核心、LuCI 界面和中文翻译，取消默认 PassWall。honk 使用独立的 Rust/Zig/eBPF 构建链；本地和远程构建前需按 [honk 构建说明](docs/honk.md) 安装宿主机依赖。CI 自动准备 Zig 和 bpf-linker。首次使用需填写节点或订阅后再启用服务。
+
+`1710-ap.config` 沿用 XR1710G 的内核和硬件配置，精简路由业务，默认四网口桥接、管理地址由上级 DHCP 分配。普通版与 AP 版可在同一硬件布局内手动互刷；OTA 按固件类型隔离，AP 缺少更新时不会回退普通版。构建方法、升级规则和验收项目见[纯 AP 固件说明](docs/xr1710g-ap-firmware.md)。
 
 > [!NOTE]
 > `make defconfig` 与 `make menuconfig` 只会改写 `.config`。如果执行过这两条命令，编译前请重新执行 `bash scripts/set-build-version.sh .config`，恢复 `CONFIG_VERSION_*`、`CONFIG_TARGET_HOSTNAME`、`CONFIG_EXTRA_IMAGE_NAME` 等构建信息，再运行 `make world`。

@@ -1,0 +1,56 @@
+#!/bin/sh
+# Run once on entering the AP edition. Subsequent AP upgrades preserve VLANs,
+# static management addresses and wireless settings chosen by the operator.
+. /lib/functions.sh
+[ "$(board_name)" = 'gemtek,xr1710g' ] || exit 1
+[ "$(uci -q get network.lan.naoki66_ap)" != '1' ] || exit 0
+
+uci -q delete network.wan
+uci -q delete network.wan6
+uci -q delete network.lan6
+for option in ipaddr netmask gateway dns ip6assign ip6hint ip6ifaceid disabled; do
+	uci -q delete "network.lan.$option"
+done
+# Find the generated bridge by name instead of assuming @device[0].
+find_bridge() {
+	local name
+	config_get name "$1" name
+	[ "$name" = 'br-lan' ] && bridge="$1"
+}
+bridge=''
+config_load network
+config_foreach find_bridge device
+[ -n "$bridge" ] || bridge="$(uci add network device)"
+uci set "network.$bridge.name=br-lan"
+uci set "network.$bridge.type=bridge"
+uci -q delete "network.$bridge.ports"
+for port in lan2 lan3 lan4 wan; do
+	uci add_list "network.$bridge.ports=$port"
+done
+uci set network.lan.device='br-lan'
+uci set network.lan.proto='dhcp'
+# Reset restored router options that could prevent management connectivity.
+uci set network.lan.auto='1'
+uci set network.lan.defaultroute='1'
+uci set network.lan.peerdns='1'
+uci set network.lan.defaultreqopts='1'
+uci set network.lan.naoki66_ap='1'
+uci set network.lan6='interface'
+uci set network.lan6.device='@lan'
+uci set network.lan6.proto='dhcpv6'
+uci set network.lan6.reqprefix='no'
+uci commit network
+# Also neutralize services/config restored during a manual router -> AP flash.
+for section in lan wan; do
+	uci -q set "dhcp.$section.ignore=1"
+	uci -q set "dhcp.$section.ra=disabled"
+	uci -q set "dhcp.$section.dhcpv6=disabled"
+	uci -q set "dhcp.$section.ndp=disabled"
+done
+uci -q commit dhcp
+for service in dnsmasq odhcpd firewall miniupnpd; do
+	[ ! -x "/etc/init.d/$service" ] || "/etc/init.d/$service" disable
+done
+# Always use DNS learned on the management bridge, including restored overlays.
+ln -sf /tmp/resolv.conf.d/resolv.conf.auto /etc/resolv.conf
+exit 0

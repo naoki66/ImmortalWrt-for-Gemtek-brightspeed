@@ -76,6 +76,7 @@ metadata_devices=$(if $(1),$(subst "$(space)","$(comma)",$(strip $(foreach v,$(1
 metadata_json = \
 	'{ $(if $(IMAGE_METADATA),$(IMAGE_METADATA)$(comma)) \
 		"metadata_version": "1.1", \
+		"firmware_variant": "$(if $(filter y,$(CONFIG_PACKAGE_naoki66-ap-defaults)),ap,router)", \
 		"compat_version": "$(call json_quote,$(compat_version))", \
 		$(if $(DEVICE_COMPAT_MESSAGE),"compat_message": "$(call json_quote,$(DEVICE_COMPAT_MESSAGE))"$(comma)) \
 		$(if $(filter-out 1.0,$(compat_version)),"new_supported_devices": \
