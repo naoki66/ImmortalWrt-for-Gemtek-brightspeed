@@ -32,12 +32,17 @@ fake_releases = [
 	{ id: 2, body: 'OTA: config-epoch=1', published_at: '2026-11-26T03:00:00Z', assets: [ { name: ap_name, digest: 'sha256:' + sha } ] }
 ];
 fake_checksum_text = sha + '  ' + ap_name + '\n';
-expect(collect_release('test/repo', 'https://test.invalid', ap, ap.token).latest.name === ap_name, 'mixed releases choose AP');
+const image_only = collect_release('test/repo', 'https://test.invalid', ap, ap.token).latest;
+expect(image_only.name === ap_name, 'mixed releases choose AP');
+expect(image_only.sha256 === sha && checksum_requested === '', 'firmware-only release uses GitHub asset digest without checksum attachments');
 expect(collect_release('test/repo', 'https://test.invalid', router, router.token).latest.name === router_name, 'mixed releases choose router');
 fake_releases = [ fake_releases[0] ];
 expect(collect_release('test/repo', 'https://test.invalid', ap, ap.token).latest == null, 'no AP release means no fallback');
 fake_releases = [ { id: 4, assets: [ { name: ap_name }, { name: 'sha256sums-1710-ap.config', browser_download_url: 'https://test.invalid/ap-sums' } ] } ];
 expect(collect_release('test/repo', 'https://test.invalid', ap, ap.token).latest.sha256 === sha && checksum_requested !== '', 'AP checksum fallback');
+fake_releases[0].assets[1].name = 'sha256sums';
+checksum_requested = '';
+expect(collect_release('test/repo', 'https://test.invalid', ap, ap.token).latest.sha256 === sha && checksum_requested !== '', 'AP accepts image-only checksums without a manifest or config asset');
 fake_releases[0].prerelease = true;
 expect(collect_release('test/repo', 'https://test.invalid', ap, ap.token).latest == null, 'prerelease excluded by default');
 

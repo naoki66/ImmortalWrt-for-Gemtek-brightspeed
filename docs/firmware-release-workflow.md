@@ -22,7 +22,7 @@
 | **epoch 补丁** | `patches/feeds/naoki66_app/NNN-ota-config-epoch-<N>.patch`，由 `apply-feed-patches.sh` 在每次 make 时自动应用 |
 | 发布目标 | `naoki66/ImmortalWrt-for-Gemtek-brightspeed` |
 | Tag | 纯日期 `YYYYMMDD`；正式 release（非 prerelease） |
-| 资产 | 默认 4 个 `-squashfs-sysupgrade.itb`；含 AP 时 5 个 + AP manifest + `sha256sums-1710-ap.config` |
+| 资产 | 仅 `-squashfs-sysupgrade.itb`：默认 4 个，含 AP 时 5 个。SHA256 校验附件、manifest/config/buildinfo 只留在构建产物中，不上传 Releases |
 
 ## 流程
 
@@ -79,7 +79,7 @@ ssh alex@<internal-host> 'nohup bash ~/release-scripts/build-all-j4.sh \
 - epoch 递增 → 用「不兼容变更 / 默认不保留配置」模板；epoch 沿用 → 用「同代兼容 / 默认保留配置」模板
 - 本次更新条目来自第 1 步的 git log
 - 镜像表、升级说明、重置默认值（管理地址只出现一次；Wi-Fi 默认值按设备区分）、引导链接、开源声明齐全
-- 资产清单与实际一致：默认「仅 4 itb」；含 AP 时写「5 个 itb + `sha256sums-1710-ap.config` 与 manifest」
+- 资产清单与实际一致：默认「4 个 itb」；含 AP 时「5 个 itb」；禁止上传 SHA256 校验附件、manifest/config/buildinfo
 
 **生成后把说明全文展示给用户，停止，等待确认。** 用户说「需修改」→ 改完再次展示等待；说「发布」→ 进入第 5 步。
 
@@ -89,7 +89,7 @@ ssh alex@<internal-host> 'nohup bash ~/release-scripts/build-all-j4.sh \
 scp release-notes-YYYYMMDD.md alex@<internal-host>:~/
 ssh alex@<internal-host> 'bash ~/publish-release.sh YYYYMMDD ~/release-notes-YYYYMMDD.md'
 # epoch 省略时脚本自动读 ~/release-epoch.lock
-# 含 AP：EXPECTED_ITBS=5 EXTRA_ASSETS="<AP manifest> sha256sums-1710-ap.config"
+# 含 AP：EXPECTED_ITBS=5；只上传镜像，校验使用 GitHub asset.digest
 ```
 
 脚本内建校验：说明中 `OTA: config-epoch=<N>` 恰好一次、镜像内置 epoch == N、FIT magic、tag 空闲；发布后自动比对全部 asset digest 与本地 sha256sum。

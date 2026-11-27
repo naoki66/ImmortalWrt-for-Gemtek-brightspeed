@@ -13,7 +13,7 @@ PCIe 分流及 IRQ 参数暂不作为默认值，需要在当前驱动和实际�
 
 - 保留 MT7996 三频 Wi-Fi 7、MLO、MT7996 专用 NPU 固件、bridger 及 BPF/flower/VLAN 卸载模块。
   DTS 使用 MT7996 专用镜像，移除未被该板引用的通用 NPU 固件。
-- 保留 LuCI/Argon、中文、SSH/SFTP、AC agent、风扇控制、系统概览、OTA，及
+- 使用 ImmortalWrt 默认的 LuCI/Bootstrap 主题，保留中文、SSH/SFTP、AC agent、风扇控制、系统概览、OTA，及
   iperf3、ethtool、tcpdump、iw 等诊断工具。
 - 移除 DHCP/DNS 服务器、PPP/PPPoE、路由模式切换、UPnP、策略路由、DDNS、VPN、
   代理、IPTV 服务端及完整路由 LuCI 集合；保留 BusyBox `udhcpc`（IPv4）和
@@ -109,14 +109,17 @@ GitHub Actions 的 `config_seed` 和 Windows 远程构建脚本均可选 `1710-a
 3. 新 OTA 必须同时匹配硬件 profile、分区布局和固件类型；没有对应 AP 发布时显示
    无可用固件，不回退到普通版。预发布仍由原有开关决定是否纳入。
 4. 缓存复用检查运行版本、设备与类型，并重新检查资产名称。旧下载状态不能直接刷入。
-5. 下载要求发布 SHA256；AP 使用 `sha256sums-1710-ap.config`。
+5. 下载要求 SHA256；新发布只上传固件，使用 GitHub 资产 digest。
+   客户端也兼容旧发布的 `sha256sums` 或 `sha256sums-1710-ap.config` 校验文件。
    刷写前再次计算实际文件 SHA256，读取 fwtool 内嵌 `firmware_variant`，并执行
    `sysupgrade -T`。普通旧镜像缺少类型字段时仅允许普通版 OTA。
 6. 本地上传和手动 sysupgrade 不套用 OTA 类型限制，继续由已有硬件与布局检查控制；
    因此可以主动换版本。跨 AP/普通版时建议重置配置。
 
-发布时 AP 镜像与对应 manifest/checksums 必须成套上传。普通版和 AP 可放在同一
-Release；资产名称与校验文件不同。现有普通版无需先更新 OTA 插件即可安全跳过 AP。
+Release 仅上传 `.itb` 镜像，不上传 SHA256 校验附件。
+manifest、config 和 buildinfo 留在构建产物中用于校验，不上传 Releases。
+AP OTA 不依赖下载 manifest。普通版和 AP 可放在同一 Release；
+现有普通版无需先更新 OTA 插件即可安全跳过 AP。
 
 离线回归（需要 Docker 和应用 feed）：
 

@@ -91,9 +91,34 @@ FIT magic、AP config/manifest 校验通过；从实际 ITB 提取 rootfs 确认
 
 回归验证通过：普通版/AP 双向切换、软件包 KCONFIG 和 target 默认配置变化、
 元数据缺失回退及无关产物保留；AP 默认配置迁移和幂等性；27 种 board/variant
-隔离组合；OTA 的 40 个断言（包含仅有通用 `sha256sums` 时的 AP 校验回退）。
-发布上传白名单也已离线验证，只允许 ITB 和 SHA256 校验文件，拒绝 manifest、
-config 和 buildinfo；此测试使用模拟 gh，没有创建 Release。
+隔离组合；OTA 的 41 个断言（包含无校验附件时使用 GitHub asset.digest，以及
+旧发布通用 `sha256sums` 的 AP 校验回退）。发布上传白名单也已离线验证，只允许
+ITB，拒绝 SHA256 校验附件、manifest、config 和 buildinfo；此测试使用模拟 gh，
+没有创建 Release。
 
-后续实机验收采用提交后重编镜像、不保留配置升级，确认无 Oops、无线 PHY 注册成功、
-三频 AP 启动及 Bootstrap 默认主题。终端连接和吞吐需有实际客户端证据才判定通过。
+## 提交版本重编与刷写
+
+修改已推送到源码仓库，固件对应提交 `62489f88072`。
+编译机同步该提交后重新以 `-j4` 构建，`BUILD_RC=0`：
+
+```text
+immortalwrt-naoki66-20261127-62489f88-ap-airoha-an7581-gemtek_xr1710g-squashfs-sysupgrade.itb
+20537680 bytes
+sha256:0bfb9eaa1d9854c5dfc27b67554ac2883f0e55976ad9936f6038745330f279a8
+```
+
+最终 ITB 提取的五个无线模块与构建 rootfs 安装副本逐字节一致；未剥离的最终
+模块 DWARF 与内核也全部通过布局检查。epoch 为 2，Bootstrap 存在，Argon 不存在。
+编译机、本地和设备 `/tmp` 三端 SHA256 一致，设备 `sysupgrade -T` 返回成功。
+
+2026-11-27 16:10:02 CST 在设备执行 `sysupgrade -n /tmp/apfix-62489f88.itb`。
+升级关闭服务后，设备持续响应 ping，但超过 5 分钟 SSH/HTTP/Telnet 仍未开放，
+尚不能确认新版本已启动。请求现场断电重启后继续验收。
+
+可能原因：旧内核在 `driver_probe_device()` 调用期间 Oops，未执行 `probe_count`
+递减；而重启路径 `device_shutdown()` 会先调用 `wait_for_device_probe()` 等待
+该计数归零。源码路径为 `drivers/base/dd.c` 与 `drivers/base/core.c`。
+这能够解释升级关闭服务后重启卡住，但没有串口日志，不能据此确认升级所处阶段。
+
+重启后需确认新版本、无 Oops、无线 PHY 注册成功、三频 AP 启动及 Bootstrap
+默认主题。终端连接和吞吐需有实际客户端证据才判定通过。

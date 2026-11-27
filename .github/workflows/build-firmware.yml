@@ -245,11 +245,9 @@ jobs:
           retention-days: 30
         if: always()
 
-      - name: Prepare per-config checksums
+      - name: Validate release images
         if: github.event.inputs.release_type != 'none'
         shell: bash
-        env:
-          CONFIG_SEED: ${{ inputs.config_seed }}
         run: |
           cd bin/targets/airoha/an7581
           shopt -s nullglob
@@ -268,7 +266,6 @@ jobs:
               }
             fi
           done
-          sha256sum -- "${images[@]}" "${manifests[@]}" > "sha256sums-${CONFIG_SEED}"
 
       - name: Build release body
         if: github.event.inputs.release_type != 'none'
@@ -310,11 +307,5 @@ jobs:
           prerelease: ${{ github.event.inputs.release_type == 'prerelease' }}
           files: |
             bin/targets/airoha/an7581/*.itb
-            bin/targets/airoha/an7581/*manifest
-            bin/targets/airoha/an7581/config.buildinfo
-            bin/targets/airoha/an7581/feeds.buildinfo
-            bin/targets/airoha/an7581/version.buildinfo
-            bin/targets/airoha/an7581/sha256sums
-            bin/targets/airoha/an7581/sha256sums-*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
