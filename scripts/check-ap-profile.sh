@@ -14,6 +14,9 @@ done
 grep -Fqx 'CONFIG_PACKAGE_naoki66-ap-defaults=y' "$config" || exit 0
 grep -Fqx 'CONFIG_TARGET_airoha_an7581_DEVICE_gemtek_xr1710g=y' "$config"
 grep -Fqx 'CONFIG_EXTRA_IMAGE_NAME="ap"' "$config"
+grep -Fqx 'CONFIG_APK_FULL=y' "$config" || {
+	echo 'AP config missing APK creation tools required by OTA preservation' >&2; exit 1;
+}
 # BusyBox is selected as a package, but its DHCP client can be disabled alone.
 busybox_symbols=DEFAULT
 if grep -Fqx 'CONFIG_BUSYBOX_CUSTOM=y' "$config"; then
@@ -36,7 +39,7 @@ forbidden="($forbidden|luci-theme-(argon[^ ]*|naoki66))"
 if grep -En "^CONFIG_PACKAGE_luci-theme-(argon[^ ]*|naoki66)=(y|m)$" "$config"; then
 	echo 'AP config must use the default Bootstrap theme' >&2; exit 1
 fi
-required=(base-files busybox netifd procd uci ubox naoki66-ap-defaults bridger kmod-sched-bpf kmod-sched-flower kmod-sched-act-vlan kmod-mt7996e airoha-en7581-mt7996-npu-firmware luci-theme-bootstrap luci-app-mlo luci-app-naoki66-fancontrol luci-app-naoki66-ota ac-agent odhcp6c fwtool)
+required=(base-files busybox netifd procd uci ubox naoki66-ap-defaults bridger kmod-sched-bpf kmod-sched-flower kmod-sched-act-vlan kmod-mt7996e airoha-en7581-mt7996-npu-firmware luci-theme-bootstrap luci-app-mlo luci-app-naoki66-fancontrol luci-app-naoki66-ota naoki66-proxy-preserve apk-openssl coreutils-stat ac-agent odhcp6c fwtool)
 for package in "${required[@]}"; do
 	grep -Fqx "CONFIG_PACKAGE_$package=y" "$config" || {
 		echo "AP config missing $package" >&2; exit 1;

@@ -120,5 +120,54 @@ sha256:0bfb9eaa1d9854c5dfc27b67554ac2883f0e55976ad9936f6038745330f279a8
 该计数归零。源码路径为 `drivers/base/dd.c` 与 `drivers/base/core.c`。
 这能够解释升级关闭服务后重启卡住，但没有串口日志，不能据此确认升级所处阶段。
 
-重启后需确认新版本、无 Oops、无线 PHY 注册成功、三频 AP 启动及 Bootstrap
-默认主题。终端连接和吞吐需有实际客户端证据才判定通过。
+## 重启后的实机验收
+
+2026-11-27 16:26 CST 后已通过 SSH 确认设备运行 `20261127-62489f88`、
+内核 `6.18.60`，配置 epoch 为 2。此前升级后等待重启的记录已结束。
+
+- `mt7996e` 的 initstate 为 `live`，本次启动未发现 Oops、panic、
+  `skb_under_panic` 或 Call trace。
+- MT7996 在一个 `phy0` 下提供三路 radio，2.4G / 5G / 6G 均有
+  `AP-ENABLED`，不是必须出现三个独立 phy 名称。
+- 5G、6G 已观察到真实客户端关联；随后 AC 重新下发配置，多个 SSID 的
+  客户端完成 WPA 加密握手。所见 PHY 速率不能当成实测吞吐。
+- Bootstrap 已安装并启用，Argon 不存在；LED 为绿灯亮、蓝灯灭。
+- AC 下发后可通过 `<internal-ip>/24` 管理，桥上同时有其他业务 VLAN 地址。
+
+`bridger` 进程和启动链接存在，PPE `/sys/kernel/debug/ppe/bind` 可见多条
+`BND` IPv4 / IPv6 流，包含 VLAN 3 的无线客户端流量。概览的三个旧状态分别
+读取防火墙 flow_offloading 配置、bridge-netfilter 的 AP 相关 sysctl、VLAN
+相关 sysctl，没有覆盖 bridger 的 TC 桥接路径。因此三个状态均为 0，不能
+推断所有硬件卸载被关闭，也不应为了点亮状态而开启桥 netfilter。
+用户反馈测速超过 3000Mbps；未同步捕获测速流和 CPU 负载，不能据此断言
+该次测试的每条流均走硬件。
+
+EIP93 平台设备存在但未绑定驱动；AP 内核 `CONFIG_CRYPTO_HW` 未启用，
+镜像没有 EIP93 模块。它是独立的系统加密引擎，MT7996 的无线密钥路径在
+`mt7996_set_key()` / `mt7996_set_hw_key()` 中，不依赖此平台驱动。
+本次没有为普通桥接 AP 补装 EIP93 或更改 AC 下发配置。
+
+尚需区分的非致命日志：
+
+- `WDT failed to set timeout 30s: Invalid argument`：watchdog 设备存在，
+  procd 已持有它，但 30 秒设置被拒绝；尚未确认实际超时，不能判为完全正常。
+- `PPE flow stats unavailable: -22`：当前 NPU 固件 `0.1111` 不提供该统计
+  命令，debugfs 报 `ppe_stats: unsupported`、mailbox timeouts 为 0；
+  BND 流仍存在，不能将统计缺失当作卸载失败。
+- AC 重下发前曾有 `127.0.0.1:8090` enrollment 连接拒绝，最后样本为
+  16:28:30；随后已收到配置。没有修改 AC 发现或控制器地址。
+
+## Bootstrap 概览显示修复
+
+概览源码位于 `<redacted-private-feed>` feed，修复提交为
+`5ca6d23b03c406c80749e7ca617a6c85df3d92ef`，包版本 `2.0.0-r22`。
+Bootstrap 的 `#view div[style] > svg line[style]` 使用 `!important`
+强制重画旧实时图表，误将本页 CPU 网格、悬停线和断点连线改成白色。
+将相对定位移到 `.ai-chart-wrap` 类以避开该规则，并将文字映射改为
+`text-color-highest` / `text-color-high`，避免暗色主题使用近黑色辅助文字。
+
+已备份设备原页面资源并同步三个 JS 文件，无需重启网络。实机暗色模式
+验证网格线为 `rgb(51,51,51)`，坐标为 `rgb(191,191,191)`，正文为白色，
+截图确认曲线和文字清晰，浏览器未发现 error/warn。JS 语法、diff 空白与
+LF / 无 BOM 检查通过。本节记录的是在线资源修复，设备固件版本仍为
+`20261127-62489f88`；没有因页面修改重新刷写或发布 Release。
