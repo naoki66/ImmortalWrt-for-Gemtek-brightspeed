@@ -37,7 +37,11 @@ git-src
 .ccache
 .sccache
 .vscode*
-.workbuddy
+# 工作区数据默认忽略；记忆与技能需入库以便共享与复现，
+# 其余（tmp/缓存/临时镜像/诊断产物）继续忽略。
+.workbuddy/*
+!.workbuddy/memory
+!.workbuddy/skills
 .codex-run*
 
 # 本地编译临时环境/文件，避免 git add 时被带入提交
