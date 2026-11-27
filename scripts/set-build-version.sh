@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 # 写入固件版本 / 文件名 / 默认主机名相关配置项到 .config，
-# 并在内核相关配置（CONFIG_KERNEL_* 等）变化时清理 build_dir 里陈旧的外部内核模块。
+# 并在内核配置（含软件包生成的 KCONFIG）变化时清理陈旧的外部内核模块。
 #
 # 除 .config 外，本脚本只有两处副作用：校正 package/feeds 下的 provider 链接
 # （见 select-feed-providers.sh），以及删除 build_dir 下含 .ko 的外部模块包目录；
@@ -275,7 +275,7 @@ build_dir="$repo_root/build_dir"
 stamp_file="$build_dir/.kernel-config-fingerprint"
 
 kernel_fingerprint() {
-	local board subtarget patchver details
+	local board subtarget patchver details package_config path
 	board="$(config_get_string CONFIG_TARGET_BOARD)"
 	subtarget="$(config_get_string CONFIG_TARGET_SUBTARGET)"
 	patchver=""
@@ -284,7 +284,21 @@ kernel_fingerprint() {
 			"$repo_root/target/linux/$board/Makefile" | head -n 1)"
 	fi
 	details="$repo_root/target/linux/generic/kernel-$patchver"
+	# Kernel/Configure/Default also merges package KCONFIG into the kernel.
+	# Router -> AP can remove NF_CONNTRACK without changing CONFIG_KERNEL_*;
+	# its _nfct member changes sk_buff and invalidates every external module.
+	if [[ -s "$repo_root/tmp/.packageinfo" && -f "$repo_root/scripts/package-metadata.pl" ]]; then
+		package_config="$(perl "$repo_root/scripts/package-metadata.pl" kconfig \
+			"$repo_root/tmp/.packageinfo" "$config_file" "$patchver")" || return 1
+	else
+		# Before metadata generation, conservatively track all package choices.
+		# Switching to resolved metadata on the next invocation also invalidates
+		# this fallback fingerprint, so old modules cannot escape the cleanup.
+		package_config="fallback
+$(sed -n -e '/^CONFIG_PACKAGE_/p' -e '/^# CONFIG_PACKAGE_.* is not set$/p' "$config_file")"
+	fi
 	{
+		printf 'FINGERPRINT_VERSION=2\n'
 		printf 'BOARD=%s\nSUBTARGET=%s\nPATCHVER=%s\n' "$board" "$subtarget" "$patchver"
 		# 内核小版本 / 源码哈希变化同样会让已有 .ko 失效
 		if [[ -n "$patchver" && -f "$details" ]]; then
@@ -294,6 +308,20 @@ kernel_fingerprint() {
 		sed -n -e 's/^\(CONFIG_KERNEL_[A-Za-z0-9_]*=.*\)$/\1/p' \
 			-e 's/^\(# CONFIG_KERNEL_[A-Za-z0-9_]* is not set\)$/\1/p' \
 			"$config_file"
+		printf '%s\n' "$package_config"
+		# Include the target defaults merged before the package overrides.
+		for path in \
+			"target/linux/generic/config-$patchver" \
+			"target/linux/$board/config-$patchver" \
+			"target/linux/$board/config-default" \
+			"target/linux/$board/$subtarget/config-$patchver" \
+			"target/linux/$board/$subtarget/config-default" \
+			env/kernel-config; do
+			if [[ -f "$repo_root/$path" ]]; then
+				printf 'CONFIG_SOURCE=%s\n' "$path"
+				sha256sum < "$repo_root/$path"
+			fi
+		done
 	} | LC_ALL=C sort | sha256sum | cut -d' ' -f1
 }
 
