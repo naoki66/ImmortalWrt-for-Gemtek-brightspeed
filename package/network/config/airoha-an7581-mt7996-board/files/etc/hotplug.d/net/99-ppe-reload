@@ -1,5 +1,11 @@
 #!/bin/sh
 
+# Pure AP forwarding is maintained by bridger/TC, without firewall flowtables.
+if [ "$(cat /usr/share/naoki66-firmware/variant 2>/dev/null)" = 'ap' ] &&
+   [ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = 'gemtek,xr1710g' ]; then
+	exit 0
+fi
+
 case "$ACTION" in
 	ifup|add) ;;
 	*) exit 0 ;;

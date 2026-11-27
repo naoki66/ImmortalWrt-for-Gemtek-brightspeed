@@ -22,9 +22,12 @@ fi
 grep -Fqx "CONFIG_BUSYBOX_${busybox_symbols}_UDHCPC=y" "$config" || {
 	echo 'AP config missing BusyBox IPv4 DHCP client (udhcpc)' >&2; exit 1;
 }
-# nft-core depends on nf-nat in this tree; that shared low-level module does
-# not enable a NAT service. Exclude NAT helpers and routing applications.
-forbidden='(dnsmasq[^ ]*|odhcpd[^ ]*|ppp[^ ]*|firewall4|luci|luci-light|luci-app-(firewall|naoki66-netmode|naoki66-iptvserver|pbr|upnp|ddns|easytier|zerotier|honk|wechatpush)|luci-proto-ppp|kmod-(ppp[^ ]*|mppe|slhc|nft-fullcone|nft-nat|nf-nathelper[^ ]*|wireguard|tun)|ruby[^ ]*|libruby|pbr|miniupnpd[^ ]*|ddns-scripts[^ ]*|smartdns[^ ]*|zerotier|wireguard-tools|3proxy|rtp2httpd|honk|easytier[^ ]*)'
+if grep -Fqx "CONFIG_BUSYBOX_${busybox_symbols}_UDHCPD=y" "$config"; then
+	echo 'AP config contains BusyBox DHCP server (udhcpd)' >&2; exit 1
+fi
+# Shared low-level netfilter modules can be pulled in by diagnostic packages.
+# Exclude routing services and bridge firewall modules, not all NF plumbing.
+forbidden='(dnsmasq[^ ]*|odhcpd[^ ]*|ppp[^ ]*|firewall|firewall4|nftables[^ ]*|iptables[^ ]*|ebtables[^ ]*|luci|luci-light|luci-app-(firewall|naoki66-netmode|naoki66-iptvserver|pbr|upnp|ddns|easytier|zerotier|honk|wechatpush)|luci-proto-ppp|kmod-(ppp[^ ]*|mppe|nft-bridge|nf-conntrack-bridge|slhc|nft-fullcone|nft-nat|nf-nathelper[^ ]*|wireguard|tun)|ruby[^ ]*|libruby|pbr|miniupnpd[^ ]*|ddns-scripts[^ ]*|smartdns[^ ]*|zerotier|wireguard-tools|3proxy|rtp2httpd|honk|easytier[^ ]*)'
 if grep -En "^CONFIG_PACKAGE_${forbidden}=(y|m)$" "$config"; then
 	echo 'AP config contains router services' >&2
 	exit 1

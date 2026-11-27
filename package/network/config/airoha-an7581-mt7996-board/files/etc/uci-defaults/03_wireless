@@ -15,6 +15,15 @@ case "$board" in
 gemtek,xr1710g|\
 gemtek,xr1710g-ubi|\
 gemtek,w1700k-ubi)
+	# AP upgrades keep the configured channels, power and beamforming policy.
+	# The AP marker is absent on first entry, so fresh defaults still run.
+	if [ "$board" = 'gemtek,xr1710g' ] &&
+	   [ "$(cat /usr/share/naoki66-firmware/variant 2>/dev/null)" = 'ap' ] &&
+	   [ "$(uci -q get network.lan.naoki66_ap)" = '1' ] &&
+	   uci -q get wireless.radio0 >/dev/null 2>&1; then
+		exit 0
+	fi
+
 	for i in $(seq 1 20); do
 		[ -d /sys/class/ieee80211/phy0 ] && break
 		sleep 1

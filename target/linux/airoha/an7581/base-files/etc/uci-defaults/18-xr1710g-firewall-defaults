@@ -2,6 +2,12 @@
 
 . /lib/functions/system.sh
 
+# The AP edition uses bridger/TC and native PPE L2B, independently of firewall4.
+if [ "$(board_name)" = 'gemtek,xr1710g' ] &&
+   [ "$(cat /usr/share/naoki66-firmware/variant 2>/dev/null)" = 'ap' ]; then
+	exit 0
+fi
+
 case "$(board_name)" in
 gemtek,xr1710g|gemtek,xr1710g-ubi|\
 gemtek,xg2010g|gemtek,xg2010g-ubi|gemtek,xg2010g-2g|gemtek,xg2010g-2g-ubi|\

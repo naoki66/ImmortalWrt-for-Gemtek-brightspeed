@@ -9,6 +9,14 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 with tempfile.TemporaryDirectory(prefix='ap-config-test-') as directory:
     work = pathlib.Path(directory)
     config = work / '.config'
+    for profile in ['1710.config', '2010.config', '040.config', '040-tf.config']:
+        seed = ROOT / profile
+        subprocess.run(['bash', str(ROOT / 'scripts/prepare-firmware-config.sh'),
+                        str(seed), str(config)], check=True)
+        assert config.read_bytes() == seed.read_bytes(), f'{profile} was rewritten'
+        assert 'CONFIG_PACKAGE_naoki66-ap-defaults=y' not in config.read_text()
+        subprocess.run(['bash', str(ROOT / 'scripts/check-ap-profile.sh'),
+                        '--config', str(config)], check=True)
     subprocess.run(['bash', str(ROOT / 'scripts/prepare-firmware-config.sh'),
                     str(ROOT / '1710-ap.config'), str(config)], check=True)
     subprocess.run(['bash', str(ROOT / 'scripts/check-ap-profile.sh'),
@@ -28,12 +36,21 @@ with tempfile.TemporaryDirectory(prefix='ap-config-test-') as directory:
         ], capture_output=True)
         assert missing_client.returncode != 0, 'AP gate accepted missing DHCP client'
         assert b'udhcpc' in missing_client.stderr, missing_client.stderr
+        config.write_text(candidate.replace(
+            f'# CONFIG_BUSYBOX_{prefix}_UDHCPD is not set',
+            f'CONFIG_BUSYBOX_{prefix}_UDHCPD=y'))
+        server = subprocess.run([
+            'bash', str(ROOT / 'scripts/check-ap-profile.sh'), '--config', str(config)
+        ], capture_output=True)
+        assert server.returncode != 0, 'AP gate accepted BusyBox DHCP server'
+        assert b'udhcpd' in server.stderr, server.stderr
+    for package in ['dnsmasq-full', 'odhcpd-ipv6only', 'firewall4',
+                    'nftables-json', 'kmod-nft-bridge', 'kmod-nf-conntrack-bridge']:
+        config.write_text(valid + f'\nCONFIG_PACKAGE_{package}=y\n')
+        bad = subprocess.run(['bash', str(ROOT / 'scripts/check-ap-profile.sh'),
+                              '--config', str(config)], capture_output=True)
+        assert bad.returncode != 0, f'AP gate accepted {package}'
     config.write_text(valid)
-    with config.open('a') as stream:
-        stream.write('CONFIG_PACKAGE_dnsmasq-full=y\n')
-    bad = subprocess.run(['bash', str(ROOT / 'scripts/check-ap-profile.sh'),
-                          '--config', str(config)], capture_output=True)
-    assert bad.returncode != 0, 'AP gate accepted a DHCP server'
     source = (ROOT / 'include/image-commands.mk').read_text()
     definitions = source[source.index('compat_version='):source.index('define Build/append-metadata')]
     makefile = work / 'metadata.mk'
