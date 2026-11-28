@@ -15,6 +15,7 @@ and older so those builds do not regress.
 The patch applies to the pristine upstream tarball, so it can be carried
 as-is when following ttyd upstream or submitting a PR.
 
+Upstream: https://github.com/tsl0922/ttyd/pull/1589
 ---
 diff --git a/src/server.c b/src/server.c
 --- a/src/server.c
