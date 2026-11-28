@@ -145,4 +145,25 @@ sh "$ap"
 before=$(uci export network)
 sh "$ap"
 [ "$(uci export network)" = "$before" ]
+# An adopted AP is owned by the controller. Its next firmware upgrade restores
+# this uci-defaults script, but the controller's lan/lan6 addressing and bridge
+# VLANs must survive: only the service policy is reasserted.
+cat > /etc/config/ac <<'EOF'
+config agent 'agent'
+ option enabled '1'
+ option ac_addr '10.10.30.5:8090'
+EOF
+uci set network.lan.proto=static
+uci set network.lan.ipaddr=10.10.10.250
+uci set network.lan.device=br-lan.1
+uci set network.lan6='interface'
+uci set network.lan6.device=br-lan.6
+uci set network.lan6.proto=static
+uci set network.lan6.ipaddr=10.10.60.250
+uci commit network
+before=$(uci export network)
+sh "$ap"
+[ "$(uci export network)" = "$before" ]
+rm -f /etc/config/ac
 echo 'AP defaults: migration, service policy, preserved VLANs/wireless and idempotence passed'
+echo 'AC-managed AP keeps controller network across an upgrade'

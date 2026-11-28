@@ -4,55 +4,79 @@
 . /lib/functions.sh
 [ "$(board_name)" = 'gemtek,xr1710g' ] || exit 1
 
-uci -q delete network.wan
-uci -q delete network.wan6
-uci -q delete network.lan6
-if [ "$(uci -q get network.lan.naoki66_ap)" != '1' ]; then
-	# Find the generated bridge by name instead of assuming @device[0].
-	find_bridge() {
-		local name
-		config_get name "$1" name
-		[ "$name" = 'br-lan' ] && bridge="$1"
-	}
-	# A restored router's bridge VLAN/PVID rules could exclude the old WAN port.
-	# Only reset them on entering AP; later AP upgrades keep configured SSID VLANs.
-	remove_bridge_vlan() {
-		local device
-		config_get device "$1" device
-		[ "$device" != 'br-lan' ] || uci -q delete "network.$1"
-	}
-	bridge=''
-	config_load network
-	config_foreach find_bridge device
-	config_foreach remove_bridge_vlan bridge-vlan
-	[ -n "$bridge" ] || bridge="$(uci add network device)"
-	uci set "network.$bridge.name=br-lan"
-	uci set "network.$bridge.type=bridge"
-	uci set "network.$bridge.vlan_filtering=0"
-	uci -q delete "network.$bridge.ports"
-	for port in lan2 lan3 lan4 wan; do
-		uci add_list "network.$bridge.ports=$port"
-	done
-	uci set network.lan.device='br-lan'
-	uci set network.lan.naoki66_ap='1'
+# An adopted AP has its network owned by the controller: lan is br-lan.N with a
+# static management address, lan6 is a bridge VLAN interface, and the bridge runs
+# with vlan_filtering. A firmware upgrade restores /etc/config from backup but
+# reinstalls this uci-defaults script, so rewriting lan/lan6 here would drop every
+# management address until the agent re-applies -- and leave the AP unreachable
+# while the controller is down. Seed only a device no controller has adopted.
+ac_managed=0
+if [ -n "$(uci -q get ac.agent.ac_addr)" ] &&
+   [ "$(uci -q get ac.agent.enabled)" != '0' ]; then
+	ac_managed=1
 fi
 
-for option in ipaddr netmask broadcast gateway dns ip6addr ip6gw ip6prefix ip6assign ip6hint ip6ifaceid disabled; do
-	uci -q delete "network.lan.$option"
-done
-uci set network.lan.proto='dhcp'
-# Reset restored router options that could prevent management connectivity.
-uci set network.lan.auto='1'
-uci set network.lan.defaultroute='1'
-uci set network.lan.peerdns='1'
-uci set network.lan.defaultreqopts='1'
-uci set network.lan.delegate='0'
-uci set network.lan6='interface'
-uci set network.lan6.device='@lan'
-uci set network.lan6.proto='dhcpv6'
-uci set network.lan6.reqprefix='no'
-uci set network.lan6.delegate='0'
-uci commit network
+seed_network() {
+	uci -q delete network.wan
+	uci -q delete network.wan6
+	uci -q delete network.lan6
+	if [ "$(uci -q get network.lan.naoki66_ap)" != '1' ]; then
+		# Leave an AC-managed VLAN fabric alone. The controller moves lan to
+		# br-lan.1 and enables bridge VLAN filtering; resetting that to the flat
+		# bridge on the next AP upgrade would drop every SSID VLAN and leave the
+		# extra BSS without a bridge port, so hostapd cannot initialize them.
+		if [ "$(uci -q get network.lan.device)" = 'br-lan' ] &&
+		   [ "$(uci -q get network.ac_bridge.vlan_filtering)" != '1' ]; then
+			# Find the generated bridge by name instead of assuming @device[0].
+			find_bridge() {
+				local name
+				config_get name "$1" name
+				[ "$name" = 'br-lan' ] && bridge="$1"
+			}
+			# A restored router's bridge VLAN/PVID rules could exclude the old WAN port.
+			# Only reset them on entering AP; later AP upgrades keep configured SSID VLANs.
+			remove_bridge_vlan() {
+				local device
+				config_get device "$1" device
+				[ "$device" != 'br-lan' ] || uci -q delete "network.$1"
+			}
+			bridge=''
+			config_load network
+			config_foreach find_bridge device
+			config_foreach remove_bridge_vlan bridge-vlan
+			[ -n "$bridge" ] || bridge="$(uci add network device)"
+			uci set "network.$bridge.name=br-lan"
+			uci set "network.$bridge.type=bridge"
+			uci set "network.$bridge.vlan_filtering=0"
+			uci -q delete "network.$bridge.ports"
+			for port in lan2 lan3 lan4 wan; do
+				uci add_list "network.$bridge.ports=$port"
+			done
+			uci set network.lan.device='br-lan'
+			uci set network.lan.naoki66_ap='1'
+		fi
+	fi
+
+	for option in ipaddr netmask broadcast gateway dns ip6addr ip6gw ip6prefix ip6assign ip6hint ip6ifaceid disabled; do
+		uci -q delete "network.lan.$option"
+	done
+	uci set network.lan.proto='dhcp'
+	# Reset restored router options that could prevent management connectivity.
+	uci set network.lan.auto='1'
+	uci set network.lan.defaultroute='1'
+	uci set network.lan.peerdns='1'
+	uci set network.lan.defaultreqopts='1'
+	uci set network.lan.delegate='0'
+	uci set network.lan6='interface'
+	uci set network.lan6.device='@lan'
+	uci set network.lan6.proto='dhcpv6'
+	uci set network.lan6.reqprefix='no'
+	uci set network.lan6.delegate='0'
+	uci commit network
+}
+
+[ "$ac_managed" = '1' ] || seed_network
+
 # Also neutralize services/config restored during a manual router -> AP flash.
 disable_dhcp_server() {
 	uci -q set "dhcp.$1.ignore=1"
