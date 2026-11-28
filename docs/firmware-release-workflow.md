@@ -55,6 +55,7 @@ ssh alex@<internal-host> 'cd ~/ImmortalWrt-for-Pon && git pull --ff-only && \
 - 分支 = main，工作树干净
 - 所需 config 与 `package/feeds` 就绪
 - **epoch 对齐**：`cat feeds/naoki66_app/luci-app-naoki66-ota/root/etc/naoki66-ota-config-epoch` == `cat ~/release-epoch.lock`；不等则按第 0 步生成补丁并应用后再编译
+- **libwebsockets staging 一致性**：由 `build-all-j4.sh` 的 `lws_staging_gate()` 在编译前强制重建 lws（删所有变体 build_dir / install 戳 / staging 的 `.a`、`.so`、头、插件）并删除 ttyd build_dir；四个 config 都必须显式 `CONFIG_PACKAGE_libwebsockets-full=y`。2026-11-28 混合变体曾导致固件内 ttyd 段错误（见常见坑 12）。
 
 ### 3. 编译（j4，遇错即停）
 
@@ -68,7 +69,9 @@ ssh alex@<internal-host> 'nohup bash ~/release-scripts/build-all-j4.sh \
 
 每轮：`cp config` → `make defconfig` → `set-build-version.sh .config` → `prepare-honk-core.sh .config`（仅校验 feed 布局）→ `make -j4 V=s`。任一步失败立即停止，先修复再从失败轮重跑。脚本启动时会校验 `~/release-epoch.lock` 与 feed epoch，不一致直接 BLOCK。
 
-判成功：每轮 `BUILD_RC=0`、`.itb` magic `d00dfeed`、镜像内置 `config-epoch` == 锁定值。
+脚本启动后先执行 `lws_staging_gate()`，随后 `make -j4` 会重新执行 libwebsockets 的 `Build/InstallDev`，保证 `libwebsockets.a`、`libwebsockets.so.23`、`lws_config.h`、`libwebsockets-evlib_*.so` 全部来自 full 变体；每轮编译成功后再校验 staging `.a` 与 ttyd 产物都含 `role_ops_cgi`（openssl 变体为 0 次命中），不命中即判失败。**禁止绕过该门控直接 copy 旧的 staging 或单包编译产物进固件。**
+
+判成功：每轮 `BUILD_RC=0`、`.itb` magic `d00dfeed`、镜像内置 `config-epoch` == 锁定值、lws full 变体校验通过。
 
 ### 4. 写发布说明 → 等用户确认（门控）
 
@@ -128,6 +131,7 @@ epoch 规则：**每次流程开始由用户确认**，写入 `~/release-epoch.l
 9. `--verify-tag` 失败 → tag 未预创建时去掉该参数，由 gh 自动建 tag。
 10. **epoch 编译后才确定 → 整套重编**（2026-11-27 实际发生，五个镜像 + Release 说明返工）→ 根治：第 0 步先问、写 lock、编译前对齐 feed 源。
 11. **feed 补丁残留导致 `feeds update` 失败**（「本地修改将被合并操作覆盖」）→ 备份 `git -C feeds/<feed> diff`，`git -C feeds/<feed> reset --hard origin/main`，重跑同步后由 `apply-feed-patches.sh` 重新应用补丁；切勿丢弃未备份的用户改动。
+12. **staging 里 libwebsockets 混合变体 → 固件内 ttyd 段错误**（2026-11-28 实际发生，系统终端打不开）→ 用不带 lws 变体的 `.config` 做过单包编译后，openssl 变体的 `Build/InstallDev` 覆盖 staging，只手工还原 `.so.23` 与 `lws_config.h` 会漏掉 `libwebsockets.a`；ttyd 链接行同时链 `.a` 与 `.so`，本地 `lws_create_context` 优先，full 头编译的 `lws_context_creation_info`（1032 B）被按 openssl 布局（1024 B）读取 → 字段错位段错误。**lws 不重编就不会重新 InstallDev，混合态会静默进入固件**。根治：第 3 步的 `lws_staging_gate()` + 编译后 `role_ops_cgi` 校验；单包编译务必用选中 `libwebsockets-full=y` 的发布 config。
 
 ## 日志噪音（不要据此判失败）
 

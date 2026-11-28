@@ -600,12 +600,23 @@ export function setup(data) {
 	if (data.channel_follow)
 		append('\n#channel_follow', 1);
 
+	/* A flat AP bridge only reports `bridge` on the primary BSS. The extra
+	 * BSS are still bridged through it, so use it as the fallback instead of
+	 * leaving network_bridge/network_ifname empty and failing x_snoop_init. */
+	let default_bridge;
+	for (let k, interface in data.interfaces) {
+		if (interface.config.mode == 'ap' && interface.bridge) {
+			default_bridge = interface.bridge;
+			break;
+		}
+	}
+
 	let has_ap;
 	for (let k, interface in data.interfaces) {
 		if (interface.config.mode != 'ap')
 			continue;
 
-		interface.config.network_bridge = interface.bridge;
+		interface.config.network_bridge = interface.bridge ?? default_bridge;
 		interface.config.network_ifname = interface['bridge-ifname'];
 
 		let owe = ap.owe_transition(interface.config, data.config.band);

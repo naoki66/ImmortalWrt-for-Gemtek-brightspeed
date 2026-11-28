@@ -158,7 +158,7 @@ function iface_setup(config) {
 	comment('Setup interface: ' + config.ifname);
 
 	config.bridge = config.network_bridge;
-	config.snoop_iface = config.proxy_arp ? config.network_ifname : null;
+	config.snoop_iface = config.proxy_arp ? (config.network_ifname ?? config.network_bridge) : null;
 	if (!config.wds)
 		config.wds_bridge = null;
 	else
