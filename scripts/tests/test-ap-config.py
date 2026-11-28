@@ -17,6 +17,13 @@ with tempfile.TemporaryDirectory(prefix='ap-config-test-') as directory:
         assert 'CONFIG_PACKAGE_naoki66-ap-defaults=y' not in config.read_text()
         subprocess.run(['bash', str(ROOT / 'scripts/check-ap-profile.sh'),
                         '--config', str(config)], check=True)
+    # A router seed cannot smuggle in the AP-only defaults package.
+    bad_seed = work / 'router-with-ap-defaults.config'
+    bad_seed.write_text((ROOT / '1710.config').read_text() +
+                        '\nCONFIG_PACKAGE_naoki66-ap-defaults=y\n')
+    bad = subprocess.run(['bash', str(ROOT / 'scripts/prepare-firmware-config.sh'),
+                          str(bad_seed), str(config)], capture_output=True)
+    assert bad.returncode != 0, 'router seed accepted AP-only defaults'
     subprocess.run(['bash', str(ROOT / 'scripts/prepare-firmware-config.sh'),
                     str(ROOT / '1710-ap.config'), str(config)], check=True)
     subprocess.run(['bash', str(ROOT / 'scripts/check-ap-profile.sh'),

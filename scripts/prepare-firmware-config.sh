@@ -5,6 +5,13 @@ seed="${1:-1710.config}"
 output="${2:-.config}"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 if [[ "$(basename "$seed")" != 1710-ap.config ]]; then
+	# The AP defaults package is part of the AP edition only. Refuse a router or
+	# other device seed that tries to carry it, instead of silently building it
+	# into that image.
+	if grep -Fqx 'CONFIG_PACKAGE_naoki66-ap-defaults=y' "$seed"; then
+		echo "naoki66-ap-defaults is AP-only; select it from 1710-ap.config" >&2
+		exit 1
+	fi
 	cp -- "$seed" "$output"
 	exit
 fi

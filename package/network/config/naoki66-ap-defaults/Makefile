@@ -18,6 +18,10 @@ endef
 define Build/Compile
 endef
 
+# Only the AP edition may install these files. Keep an empty install when this
+# package is not selected so a router build on the same device can never ship
+# the AP uci-defaults, even if the package is built by mistake.
+ifeq ($(CONFIG_PACKAGE_naoki66-ap-defaults),y)
 define Package/naoki66-ap-defaults/install
 	$(INSTALL_DIR) $(1)/usr/share/naoki66-firmware
 	printf 'ap\n' > $(1)/usr/share/naoki66-firmware/variant
@@ -25,5 +29,9 @@ define Package/naoki66-ap-defaults/install
 	$(INSTALL_BIN) ./files/99-naoki66-ap $(1)/etc/uci-defaults/
 	$(INSTALL_DATA) ./files/90-naoki66-ap.conf $(1)/etc/sysctl.d/
 endef
+else
+define Package/naoki66-ap-defaults/install
+endef
+endif
 
 $(eval $(call BuildPackage,naoki66-ap-defaults))
