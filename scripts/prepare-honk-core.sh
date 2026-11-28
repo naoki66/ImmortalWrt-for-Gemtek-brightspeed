@@ -1,46 +1,40 @@
 #!/usr/bin/env bash
-# Prebuild the Rust/eBPF core before OpenWrt's package build. The upstream
-# package uses its own pinned Rust/Zig toolchains, not OpenWrt's rust/host.
+# Verify that the installed honk feed is the prebuilt-core variant.
+#
+# kenzok8/openwrt-honk ships honk-core as a pinned archive that honk/Makefile
+# downloads (PKG_SOURCE) and verifies with PKG_HASH, so the package build needs
+# no host Rust/Zig/bpf-linker toolchain. The previous feed
+# (QiuSimons/luci-app-honk) compiled the core on the build host; a stale
+# checkout of that feed is the only remaining failure mode, hence the layout
+# check below.
 set -Eeuo pipefail
 
 cd "$(cd "$(dirname "$0")" && pwd)/.."
 config="${1:-.config}"
 [[ -f "$config" ]] || { echo "Config not found: $config" >&2; exit 1; }
 if ! grep -Eq '^CONFIG_PACKAGE_honk=(y|m)$' "$config"; then
-	echo "honk is not selected; skipping core preparation."
+	echo "honk is not selected; skipping feed check."
 	exit 0
 fi
 
 core_dir="$PWD/feeds/honk/honk"
-[[ -f "$core_dir/build_honk_core.sh" ]] || {
+[[ -f "$core_dir/Makefile" ]] || {
 	echo "honk feed is missing; run ./scripts/feeds update honk && ./scripts/feeds install -a -p honk" >&2
 	exit 1
 }
 
-# Match the PATH used by upstream build_honk_core.sh.
-if [[ -f "${HOME}/.cargo/env" ]]; then
-	. "${HOME}/.cargo/env"
-fi
-export PATH="${HOME}/.cargo/bin:/usr/local/bin:/usr/bin:/bin:${PATH}"
-missing=0
-for tool in cargo rustup zig bpf-linker clang cmake pkg-config curl git file readelf; do
-	if ! command -v "$tool" >/dev/null 2>&1; then
-		echo "Missing honk host build tool: $tool" >&2
-		missing=1
-	fi
-done
-if (( missing )); then
-	echo "Install the honk host dependencies described in docs/honk.md before building." >&2
+if [[ -f "$core_dir/build_honk_core.sh" ]]; then
+	echo "honk feed is still the source-build variant (QiuSimons/luci-app-honk)." >&2
+	echo "Drop the stale feed and resync from kenzok8/openwrt-honk:" >&2
+	echo "  rm -rf feeds/honk && ./scripts/feeds update honk && ./scripts/feeds install -a -p honk" >&2
 	exit 1
 fi
 
-arch="$(sed -n 's/^CONFIG_ARCH="\([^"]*\)"$/\1/p' "$config")"
-case "$arch" in
-	aarch64|x86_64) ;;
-	*) echo "Unsupported honk architecture: $arch" >&2; exit 1 ;;
-esac
+core_commit="$(sed -n 's/^CORE_COMMIT:=\(.*\)$/\1/p' "$core_dir/Makefile" | head -n1)"
+if [[ -z "$core_commit" ]]; then
+	echo "honk feed does not advertise a prebuilt core pin; check feeds/honk/honk/Makefile" >&2
+	exit 1
+fi
 
-# Do not use --if-needed here: upstream's stamp only records the target
-# architecture, so it cannot detect a changed HONK_SRC_VERSION after a feed
-# update. Cargo reuses its build cache when the pinned source is unchanged.
-bash "$core_dir/build_honk_core.sh" "$arch" "$core_dir/files/honk-core.bin"
+echo "honk core is prebuilt: commit ${core_commit}"
+echo "The package downloads and hash-verifies it during the normal build; no host toolchain required."

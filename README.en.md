@@ -131,7 +131,7 @@ make -j$(nproc) world 2>&1 | tee build.log
 bash scripts/summarize-build-errors.sh build.log
 ```
 
-`040.config`, `040-tf.config`, and `2010.config` include the honk core, LuCI app, and Chinese translation by default, with PassWall deselected. honk uses a separate Rust/Zig/eBPF toolchain; install the host dependencies in the [honk build notes](docs/honk.md) before local or remote builds. CI prepares Zig and bpf-linker automatically. Configure nodes or subscriptions before enabling the service.
+`1710.config`, `2010.config`, `040.config`, and `040-tf.config` include the honk core and LuCI app by default, with the Chinese translation bundled into the app package and PassWall deselected. The core is a prebuilt archive pinned inside the feed and verified by the package build, so no Rust/Zig/bpf-linker host toolchain is needed; `prepare-honk-core.sh` only validates the feed layout. See the [honk build notes](docs/honk.md), and configure nodes or subscriptions before enabling the service.
 
 > [!NOTE]
 > `make defconfig` and `make menuconfig` only modify `.config`. If you run either command, re-run `bash scripts/set-build-version.sh .config` before building so that `CONFIG_VERSION_*`, `CONFIG_TARGET_HOSTNAME`, `CONFIG_EXTRA_IMAGE_NAME`, and related build metadata are restored before `make world`.

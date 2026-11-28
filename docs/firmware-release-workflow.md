@@ -16,7 +16,7 @@
 | 编译顺序 | `040` → `040-tf` → `2010` → `1710` →（可选）`1710-ap` |
 | AP 覆盖层 | `1710-ap.config` 是包选择覆盖层，须 `prepare-firmware-config.sh` + `make defconfig` 展开，不可直接 `cp` |
 | 并发 | `make -j4 V=s`（禁止 j8，用户明确要求） |
-| honk 工具链 | rustup/zig/bpf-linker 装在 `~/.cargo/bin`、`~/.local`，无需 sudo |
+| honk 核心 | feed 内 pin 过的预编译归档，`make download` 取回并校验；无需 rustup/zig/bpf-linker |
 | **epoch 源文件** | `feeds/naoki66_app/luci-app-naoki66-ota/root/etc/naoki66-ota-config-epoch` |
 | **epoch 锁定文件** | 编译机 `~/release-epoch.lock`，第 0 步写入，后续只读它 |
 | **epoch 补丁** | `patches/feeds/naoki66_app/NNN-ota-config-epoch-<N>.patch`，由 `apply-feed-patches.sh` 在每次 make 时自动应用 |
@@ -66,7 +66,7 @@ ssh alex@<internal-host> 'nohup bash ~/release-scripts/build-all-j4.sh \
   > ~/build-4fw-j4.wrapper.log 2>&1 & echo $! > ~/build-4fw-j4.pid'
 ```
 
-每轮：`cp config` → `make defconfig` → `set-build-version.sh .config` → `prepare-honk-core.sh .config` → `make -j4 V=s`。任一步失败立即停止，先修复再从失败轮重跑。脚本启动时会校验 `~/release-epoch.lock` 与 feed epoch，不一致直接 BLOCK。
+每轮：`cp config` → `make defconfig` → `set-build-version.sh .config` → `prepare-honk-core.sh .config`（仅校验 feed 布局）→ `make -j4 V=s`。任一步失败立即停止，先修复再从失败轮重跑。脚本启动时会校验 `~/release-epoch.lock` 与 feed epoch，不一致直接 BLOCK。
 
 判成功：每轮 `BUILD_RC=0`、`.itb` magic `d00dfeed`、镜像内置 `config-epoch` == 锁定值。
 
@@ -124,7 +124,7 @@ epoch 规则：**每次流程开始由用户确认**，写入 `~/release-epoch.l
 5. 补丁 hunk 失效 → 改上下文文字、保持 hunk 头行数标注。
 6. BTF_MODULES syncconfig 非交互挂起 → 补 `# CONFIG_DEBUG_INFO_BTF_MODULES is not set`。
 7. kmod kernel hash 冲突 → 清理陈旧 .ko 与旧 apk（保留 .itb）。
-8. honk 核心缺 zig/cargo/rustup/bpf-linker → 用户级安装 + `prepare-honk-core.sh`，漏跑会在 `make world` 报 `zig not found`。
+8. honk feed 仍是旧源布局（`feeds/honk` 里残留 QiuSimons 版 `build_honk_core.sh`）→ 删 `feeds/honk` 后重新 `feeds update`/`feeds install`；`prepare-honk-core.sh` 会直接报错并给出命令。新源核心是预编译归档，`make world` 若报 `zig not found`，说明 feed 没同步干净。
 9. `--verify-tag` 失败 → tag 未预创建时去掉该参数，由 gh 自动建 tag。
 10. **epoch 编译后才确定 → 整套重编**（2026-11-27 实际发生，五个镜像 + Release 说明返工）→ 根治：第 0 步先问、写 lock、编译前对齐 feed 源。
 11. **feed 补丁残留导致 `feeds update` 失败**（「本地修改将被合并操作覆盖」）→ 备份 `git -C feeds/<feed> diff`，`git -C feeds/<feed> reset --hard origin/main`，重跑同步后由 `apply-feed-patches.sh` 重新应用补丁；切勿丢弃未备份的用户改动。

@@ -132,7 +132,7 @@ make -j$(nproc) world 2>&1 | tee build.log
 bash scripts/summarize-build-errors.sh build.log
 ```
 
-`040.config`、`040-tf.config` 和 `2010.config` 默认预装 honk 核心、LuCI 界面和中文翻译，取消默认 PassWall。honk 使用独立的 Rust/Zig/eBPF 构建链；本地和远程构建前需按 [honk 构建说明](docs/honk.md) 安装宿主机依赖。CI 自动准备 Zig 和 bpf-linker。首次使用需填写节点或订阅后再启用服务。
+`1710.config`、`2010.config`、`040.config` 和 `040-tf.config` 默认预装 honk 核心与 LuCI 界面，中文翻译随界面包内置，取消默认 PassWall。核心是 feed 内 pin 过的预编译归档，由包构建下载并校验，不再需要 Rust/Zig/bpf-linker 宿主机工具链；`prepare-honk-core.sh` 只校验 feed 布局。首次使用需填写节点或订阅后再启用服务，详见 [honk 构建说明](docs/honk.md)。
 
 `1710-ap.config` 沿用 XR1710G 的内核和硬件配置，精简路由业务，默认四网口桥接、管理地址由上级 DHCP 分配。普通版与 AP 版可在同一硬件布局内手动互刷；OTA 按固件类型隔离，AP 缺少更新时不会回退普通版。构建方法、升级规则和验收项目见[纯 AP 固件说明](docs/xr1710g-ap-firmware.md)。
 
