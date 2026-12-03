@@ -68,8 +68,15 @@ ifdef CONFIG_CLEAN_IPKG
   endef
 endif
 
+# The files/ overlay is often checked out over SMB, which creates directories
+# group-writable regardless of git (git records no directory modes). cp -a in
+# file_copy preserves those modes, so /usr ends up 0775 in the image and Lucky
+# rejects a core whose parent directory is writable by group. Drop group/other
+# write bits on the overlay itself; package-installed paths need no change
+# (their trees contain no group-writable entries).
 define prepare_rootfs
 	$(if $(2),@if [ -d '$(2)' ]; then \
+		chmod -R go-w '$(2)'; \
 		$(call file_copy,$(2)/.,$(1)); \
 	fi)
 	@mkdir -p $(1)/etc/rc.d

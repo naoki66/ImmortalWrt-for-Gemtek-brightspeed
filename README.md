@@ -162,7 +162,7 @@ XR1710G UBI 布局**暂未完成（缺少 trueKey）**，即使启用 `gemtek_xr
 > **XG2010G 首次刷写**：必须通过串口确认当前启动状态，并完成原厂 NAND/关键分区的只读备份和校验。只允许针对匹配的 `ubi` 分区升级；必须保留 `bootloader`、`uenv`、`dsd` 和 `reserved_bmt`。不要把 XR1710G 的镜像或分区表用于 XG2010G，也不要从旧的 `0x00600000` 布局强制升级。
 
 > [!WARNING]
-> **跨版本升级**：LuCI 的「保留配置」不会保留额外安装的软件包。升级前备份配置并记录已安装的软件包（`apk list --installed` 或 LuCI 已安装软件包列表），升级后需要重新安装未预装组件（例如 `luci-app-adguardhome`）。请使用与新固件匹配的软件包，不要恢复旧固件的 `kmod-*` 内核模块。
+> **跨版本升级**：LuCI 的「保留配置」不会保留额外安装的软件包。升级前备份配置并记录已安装的软件包（`apk list --installed` 或 LuCI 已安装软件包列表），升级后需要重新安装未预装组件（例如 `luci-app-adguardhome`）。请使用与新固件匹配的软件包，不要恢复旧固件的 `kmod-*` 内核模块。`/root` 不在保留范围内：自定义脚本请放到 `/etc/` 并在 `/etc/sysupgrade.conf` 中登记（或在 `/etc/uci-defaults` 中重建），否则 `/etc/crontabs/root` 里的定时任务升级后会指向不存在的脚本。
 
 ## 致谢
 

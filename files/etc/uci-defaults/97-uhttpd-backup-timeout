@@ -1,0 +1,13 @@
+#!/bin/sh
+# LuCI's "generate backup" button is served by cgi-io, which keeps the HTTP
+# request open while sysupgrade builds the proxy package archive and sends no
+# response body until that finishes (naoki66-proxy-preserve takes a minute or
+# more on a cold backup). The stock 30 s network_timeout makes uhttpd drop the
+# connection, leaving the browser with a 0-byte download. Raise it once; keep
+# higher values the user may have configured.
+[ -n "$(uci -q get uhttpd.main)" ] || exit 0
+cur="$(uci -q get uhttpd.main.network_timeout)"
+case "$cur" in ''|*[!0-9]*) cur=0 ;; esac
+[ "$cur" -ge 600 ] && exit 0
+uci -q set uhttpd.main.network_timeout=600 || exit 0
+uci -q commit uhttpd
