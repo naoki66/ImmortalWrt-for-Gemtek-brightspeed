@@ -1,0 +1,24 @@
+From: naoki66 <naoki66@qq.com>
+Subject: watchdog: airoha: use the 28s hardware maximum as the default timeout
+
+The EN7581 watchdog uses a 32-bit load register ticking at half the
+300MHz bus clock, so the largest representable timeout is 28s.  The
+vendor SDK reaches the same conclusion and lowers WDOG_RELOAD_VAL from 30
+to 28 to avoid the counter overflow.
+
+Use 28s as the default heartbeat so procd starts the watchdog at the
+hardware maximum.  procd still asks for 30s and falls back to the
+effective 28s timeout instead of logging a fatal-looking error.
+
+--- a/drivers/watchdog/airoha_wdt.c
++++ b/drivers/watchdog/airoha_wdt.c
+@@ -40,7 +40,8 @@ struct airoha_wdt_desc {
+ 	void __iomem *base;
+ };
+ 
+-#define WDT_HEARTBEAT			24
++/* 28s is the maximum a 32-bit counter can hold at 150MHz */
++#define WDT_HEARTBEAT			28
+ static int heartbeat = WDT_HEARTBEAT;
+ module_param(heartbeat, int, 0);
+ MODULE_PARM_DESC(heartbeat, "Watchdog heartbeats in seconds. (default="

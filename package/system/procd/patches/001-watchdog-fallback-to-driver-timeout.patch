@@ -1,0 +1,58 @@
+From: naoki66 <naoki66@qq.com>
+Subject: watchdog: fall back to the driver timeout on EINVAL
+
+Some watchdog drivers cap the timeout below the 30s procd requests by
+default.  The Airoha EN7581, for example, has a 32-bit counter ticking at
+half the 300MHz bus clock, so its maximum is 28s; every boot logs
+
+  WDT failed to set timeout 30s: Invalid argument
+
+even though open() has already started the watchdog with the driver's
+default timeout.  When SETTIMEOUT fails with EINVAL, read the effective
+timeout with GETTIMEOUT, keep the watchdog running at that value and log
+the downgrade instead of a fatal-looking error.
+
+--- a/watchdog.c
++++ b/watchdog.c
+@@ -14,6 +14,7 @@
+ #include <sys/ioctl.h>
+ #include <sys/types.h>
+ #include <sys/stat.h>
++#include <errno.h>
+ #include <fcntl.h>
+ 
+ #include <unistd.h>
+@@ -84,15 +85,31 @@ static void watchdog_close(bool with_release)
+ 	wdt_fd = -1;
+ }
+ 
+ static int watchdog_set_drv_timeout(void)
+ {
++	unsigned int requested;
++
+ 	if (wdt_fd < 0)
+ 		return -1;
+ 
++	requested = wdt_drv_timeout;
+ 	if (!ioctl(wdt_fd, WDIOC_SETTIMEOUT, &wdt_drv_timeout))
+ 		return 0;
+ 
+-	ERROR("WDT failed to set timeout %ds: %m\n", wdt_drv_timeout);
++	/*
++	 * Some watchdog drivers cap the timeout below the default 30s
++	 * (for example the Airoha EN7581 supports at most 28s). open()
++	 * has already started the watchdog with the driver default, so
++	 * keep that timeout instead of reporting a fatal-looking error.
++	 */
++	if (errno == EINVAL &&
++	    !ioctl(wdt_fd, WDIOC_GETTIMEOUT, &wdt_drv_timeout)) {
++		LOG("WDT: %ds not supported, using %ds\n",
++		    requested, wdt_drv_timeout);
++		return 0;
++	}
++
++	ERROR("WDT failed to set timeout %ds: %m\n", requested);
+ 	ioctl(wdt_fd, WDIOC_GETTIMEOUT, &wdt_drv_timeout);
+ 
+ 	return -1;
+ }
