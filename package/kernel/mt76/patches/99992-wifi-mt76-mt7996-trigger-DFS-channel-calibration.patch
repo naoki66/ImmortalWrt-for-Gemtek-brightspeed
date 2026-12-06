@@ -1,0 +1,102 @@
+From: StanleyYP Wang <StanleyYP.Wang@mediatek.com>
+Date: Fri, 17 May 2024 14:49:50 +0800
+Subject: [PATCH] wifi: mt76: mt7996: trigger channel calibration for DFS links
+
+Trigger online channel calibration (CH_SWITCH_NORMAL) when a station
+associates on an active DFS channel and when an AP completes a channel
+switch while its PHY was in CAC. Without this, 5 GHz DFS links can skip
+DPD calibration and suffer high PER during throughput tests.
+
+Adapted from MediaTek Logan SDK patches 0056 and 0037:
+- Use cfg80211_chandef_dfs_required() in mt7996_vif_cfg_changed() with
+  active chanctx and non-offchannel checks, explicitly selecting
+  CH_SWITCH_NORMAL when triggered for an associated DFS STA and logging
+  MCU failures.
+- Keep the post-CAC AP recalibration inside dev->mt76.mutex in
+  mt7996_post_channel_switch() by invoking mt7996_set_channel() only for
+  AP interfaces whose active chandef matches the switched channel while
+  not in MCU reset.
+
+Signed-off-by: StanleyYP Wang <StanleyYP.Wang@mediatek.com>
+Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+--- a/mt7996/main.c
++++ b/mt7996/main.c
+@@ -1096,6 +1096,24 @@ mt7996_vif_cfg_changed(struct ieee80211_
+ 
+ 			mt7996_vif_link_bss_add(phy, vif, link_conf, link,
+ 						!!(changed & BSS_CHANGED_BSSID));
++
++			/* Trigger online calibration for DFS STA link. */
++			if (vif->type == NL80211_IFTYPE_STATION &&
++			    phy->mt76->chanctx && !phy->mt76->offchannel &&
++			    cfg80211_chandef_valid(&phy->mt76->chandef) &&
++			    cfg80211_chandef_dfs_required(hw->wiphy,
++							  &phy->mt76->chandef,
++							  NL80211_IFTYPE_AP) > 0) {
++				int err;
++
++				err = __mt7996_mcu_set_chan_info(phy,
++								 UNI_CHANNEL_SWITCH,
++								 true);
++				if (err)
++					dev_warn_ratelimited(dev->mt76.dev,
++							     "failed to trigger STA DFS calibration on band %u: %d\n",
++							     phy->mt76->band_idx, err);
++			}
+ 		}
+ 	}
+ 
+@@ -1270,6 +1288,11 @@ mt7996_post_channel_switch(struct ieee80
+ 	ieee80211_iterate_stations_mtx(hw, mt7996_mcu_update_sta_rec_bw, link);
+ 
+ 	ret = mt7996_mcu_rdd_resume_tx(phy);
++	if (!ret && vif->type == NL80211_IFTYPE_AP &&
++	    phy->mt76->dfs_state == MT_DFS_STATE_CAC &&
++	    !test_bit(MT76_MCU_RESET, &dev->mphy.state) &&
++	    cfg80211_chandef_identical(&phy->mt76->chandef, chandef))
++		ret = mt7996_set_channel(phy->mt76);
+ 
+ out:
+ 	mutex_unlock(&dev->mt76.mutex);
+--- a/mt7996/mcu.c
++++ b/mt7996/mcu.c
+@@ -4882,7 +4882,7 @@ int mt7996_mcu_rdd_background_enable(str
+ 	return mt7996_mcu_rdd_cmd(dev, RDD_START, rdd_idx, region);
+ }
+ 
+-int mt7996_mcu_set_chan_info(struct mt7996_phy *phy, u16 tag)
++int __mt7996_mcu_set_chan_info(struct mt7996_phy *phy, u16 tag, bool sta)
+ {
+ 	static const u8 ch_band[] = {
+ 		[NL80211_BAND_2GHZ] = 0,
+@@ -4932,6 +4932,8 @@ int mt7996_mcu_set_chan_info(struct mt79
+ 		req.switch_reason = CH_SWITCH_NORMAL;
+ 	else if (phy->mt76->offchannel || !phy->mt76->chanctx)
+ 		req.switch_reason = CH_SWITCH_SCAN_BYPASS_DPD;
++	else if (sta)
++		req.switch_reason = CH_SWITCH_NORMAL;
+ 	else if (!cfg80211_reg_can_beacon(phy->mt76->hw->wiphy, chandef,
+ 					  NL80211_IFTYPE_AP))
+ 		req.switch_reason = CH_SWITCH_DFS;
+@@ -4951,6 +4953,11 @@ int mt7996_mcu_set_chan_info(struct mt79
+ 				 &req, sizeof(req), true);
+ }
+ 
++int mt7996_mcu_set_chan_info(struct mt7996_phy *phy, u16 tag)
++{
++	return __mt7996_mcu_set_chan_info(phy, tag, false);
++}
++
+ int mt7996_mcu_set_punct(struct mt7996_phy *phy)
+ {
+ 	struct cfg80211_chan_def *chandef = &phy->mt76->chandef;
+--- a/mt7996/mt7996.h
++++ b/mt7996/mt7996.h
+@@ -871,6 +871,7 @@ int mt7996_mcu_add_rate_ctrl(struct mt79
+ 			     struct ieee80211_vif *vif, u8 link_id,
+ 			     bool changed);
+ int mt7996_set_channel(struct mt76_phy *mphy);
++int __mt7996_mcu_set_chan_info(struct mt7996_phy *phy, u16 tag, bool sta);
+ int mt7996_mcu_set_chan_info(struct mt7996_phy *phy, u16 tag);
+ int mt7996_mcu_set_punct(struct mt7996_phy *phy);
+ int mt7996_mcu_set_tx(struct mt7996_dev *dev, struct ieee80211_vif *vif,

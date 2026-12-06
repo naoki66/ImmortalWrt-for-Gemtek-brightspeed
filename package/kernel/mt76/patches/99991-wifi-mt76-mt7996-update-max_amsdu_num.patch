@@ -1,0 +1,37 @@
+From: Shayne Chen <shayne.chen@mediatek.com>
+Date: Thu, 22 Jan 2026 23:10:52 +0800
+Subject: [PATCH] mtk: mt76: mt7996: update max_amsdu_num
+
+Sync the HW setting with Logan's chip_cap->hw_max_amsdu_nums.
+
+Clamp max_amsdu_num to link_sta->sta->max_amsdu_subframes when the peer
+advertises a nonzero subframe limit so short MSDUs cannot exceed the
+peer's Extended Capabilities A-MSDU subframe count.
+
+Signed-off-by: Shayne Chen <shayne.chen@mediatek.com>
+Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+--- a/mt7996/mcu.c
++++ b/mt7996/mcu.c
+@@ -2096,6 +2096,7 @@ mt7996_mcu_sta_amsdu_tlv(struct mt7996_d
+ {
+ 	struct sta_rec_amsdu *amsdu;
+ 	struct tlv *tlv;
++	u8 max_amsdu_num = 31;
+ 
+ 	if (vif->type != NL80211_IFTYPE_STATION &&
+ 	    vif->type != NL80211_IFTYPE_MESH_POINT &&
+@@ -2105,9 +2106,13 @@ mt7996_mcu_sta_amsdu_tlv(struct mt7996_d
+ 	if (!link_sta->agg.max_amsdu_len)
+ 		return;
+ 
++	if (link_sta->sta->max_amsdu_subframes)
++		max_amsdu_num = min_t(u8, max_amsdu_num,
++				      link_sta->sta->max_amsdu_subframes);
++
+ 	tlv = mt76_connac_mcu_add_tlv(skb, STA_REC_HW_AMSDU, sizeof(*amsdu));
+ 	amsdu = (struct sta_rec_amsdu *)tlv;
+-	amsdu->max_amsdu_num = 8;
++	amsdu->max_amsdu_num = max_amsdu_num;
+ 	amsdu->amsdu_en = true;
+ 	msta_link->wcid.amsdu = true;
+ 

@@ -62,6 +62,12 @@ gemtek,w1700k-ubi)
 	uci set wireless.radio2.he_mu_beamformer='1'
 	uci set wireless.radio2.he_bss_color='1'
 	uci set wireless.radio2.he_twt_responder='1'
+	if [ "$board" = 'gemtek,xr1710g' ] || [ "$board" = 'gemtek,xr1710g-ubi' ]; then
+		if [ -z "$(uci -q get wireless.radio2.tx_burst)" ] &&
+		   [ -z "$(uci -q get wireless.radio2.tx_queue_data2_burst)" ]; then
+			uci set wireless.radio2.tx_queue_data2_burst='6.0'
+		fi
+	fi
 
 	uci commit wireless
 	;;

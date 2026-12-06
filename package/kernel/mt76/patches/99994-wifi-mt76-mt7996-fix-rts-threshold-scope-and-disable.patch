@@ -1,0 +1,158 @@
+From: Yanghan Ye <yyh94306@gmail.com>
+Subject: [PATCH] wifi: mt76: mt7996: fix RTS threshold radio scope and disable handling
+
+Fix three RTS threshold defects on multi-radio MT7996 devices:
+1. mt7996_set_rts_threshold() previously ignored radio_idx and overwrote
+   every radio on the wiphy. Scope updates to dev->radio_phy[radio_idx]
+   when radio_idx >= 0, validate bounds, and loop over all radios only
+   when radio_idx == -1. For all-radio updates, commit cached thresholds
+   only after every radio succeeds and roll back already-updated radios
+   on partial failure (scheduling a full reset if rollback fails) so
+   firmware state never diverges from cfg80211.
+2. mt7996_run() previously forced a hardcoded 0x92b (2347) threshold on
+   every phy bring-up or full reset, clobbering cfg80211's configured
+   threshold (default U32_MAX / disabled). Cache each phy's committed
+   rts_thresh under dev->mt76.mutex (initialized to U32_MAX) and replay
+   it in mt7996_run() without racing against wiphy-lock mutations.
+3. On MT7996, mt7996_mcu_set_rts_thresh() previously passed cfg80211's
+   U32_MAX ("RTS disabled") sentinel verbatim alongside pkt_thresh = 2,
+   leaving the hardware packet-count RTS trigger active. On MT7996,
+   encode U32_MAX as len_thresh = 0xffffff and pkt_thresh = 0xff (which
+   programs BNx_WF_AGG_TOP_PCR1 = 0x3f7fffff, matching stock
+   UniCmdUpdateRTSThreshold), and cap finite values at 0xffffff with
+   pkt_thresh = 2 while leaving unverified MT7992/MT7990 behavior intact.
+
+Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+--- a/mt7996/main.c
++++ b/mt7996/main.c
+@@ -14,7 +14,7 @@ int mt7996_run(struct mt7996_phy *phy)
+ 
+ 	mt7996_mac_enable_nf(dev, phy->mt76->band_idx);
+ 
+-	ret = mt7996_mcu_set_rts_thresh(phy, 0x92b);
++	ret = mt7996_mcu_set_rts_thresh(phy, phy->rts_thresh);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -2298,18 +2298,63 @@ static int mt7996_set_rts_threshold(stru
+ 				    u32 val)
+ {
+ 	struct mt7996_dev *dev = mt7996_hw_dev(hw);
+-	int i, ret = 0;
++	int i, j, ret = 0;
++
++	if (radio_idx < -1 || radio_idx >= (int)hw->wiphy->n_radio ||
++	    radio_idx >= (int)ARRAY_SIZE(dev->radio_phy))
++		return -EINVAL;
+ 
+ 	mutex_lock(&dev->mt76.mutex);
+ 
+-	for (i = 0; i < hw->wiphy->n_radio; i++) {
++	if (radio_idx >= 0) {
++		struct mt7996_phy *phy = dev->radio_phy[radio_idx];
++
++		if (!phy) {
++			ret = -EINVAL;
++			goto out;
++		}
++
++		ret = mt7996_mcu_set_rts_thresh(phy, val);
++		if (!ret)
++			phy->rts_thresh = val;
++		goto out;
++	}
++
++	for (i = 0; i < hw->wiphy->n_radio && i < ARRAY_SIZE(dev->radio_phy); i++) {
+ 		struct mt7996_phy *phy = dev->radio_phy[i];
+ 
++		if (!phy)
++			continue;
++
+ 		ret = mt7996_mcu_set_rts_thresh(phy, val);
+-		if (ret)
+-			break;
++		if (ret) {
++			bool need_reset = false;
++
++			for (j = 0; j < i; j++) {
++				struct mt7996_phy *prev = dev->radio_phy[j];
++
++				if (!prev)
++					continue;
++				if (mt7996_mcu_set_rts_thresh(prev, prev->rts_thresh))
++					need_reset = true;
++			}
++			if (need_reset) {
++				dev_warn(dev->mt76.dev,
++					 "failed to roll back RTS threshold, triggering full reset\n");
++				mt7996_schedule_full_reset(dev);
++			}
++			goto out;
++		}
+ 	}
+ 
++	for (i = 0; i < hw->wiphy->n_radio && i < ARRAY_SIZE(dev->radio_phy); i++) {
++		struct mt7996_phy *phy = dev->radio_phy[i];
++
++		if (phy)
++			phy->rts_thresh = val;
++	}
++
++out:
+ 	mutex_unlock(&dev->mt76.mutex);
+ 
+ 	return ret;
+--- a/mt7996/mcu.c
++++ b/mt7996/mcu.c
+@@ -5981,6 +5981,8 @@ int mt7996_mcu_set_bssid_mapping_addr(st
+ 
+ int mt7996_mcu_set_rts_thresh(struct mt7996_phy *phy, u32 val)
+ {
++	u32 len_thresh = val;
++	u32 pkt_thresh = 0x2;
+ 	struct {
+ 		u8 band_idx;
+ 		u8 _rsv[3];
+@@ -5993,10 +5995,20 @@ int mt7996_mcu_set_rts_thresh(struct mt7
+ 		.band_idx = phy->mt76->band_idx,
+ 		.tag = cpu_to_le16(UNI_BAND_CONFIG_RTS_THRESHOLD),
+ 		.len = cpu_to_le16(sizeof(req) - 4),
+-		.len_thresh = cpu_to_le32(val),
+-		.pkt_thresh = cpu_to_le32(0x2),
+ 	};
+ 
++	if (is_mt7996(&phy->dev->mt76)) {
++		if (val == U32_MAX) {
++			len_thresh = 0xffffff;
++			pkt_thresh = 0xff;
++		} else {
++			len_thresh = min_t(u32, val, 0xffffff);
++		}
++	}
++
++	req.len_thresh = cpu_to_le32(len_thresh);
++	req.pkt_thresh = cpu_to_le32(pkt_thresh);
++
+ 	return mt76_mcu_send_msg(&phy->dev->mt76, MCU_WM_UNI_CMD(BAND_CONFIG),
+ 				 &req, sizeof(req), true);
+ }
+--- a/mt7996/init.c
++++ b/mt7996/init.c
+@@ -487,6 +487,7 @@ mt7996_init_wiphy_band(struct ieee80211_
+ 	phy->slottime = 9;
+ 	phy->beacon_rate = -1;
+ 	phy->rxfilter = MT_WF_RFCR_DROP_OTHER_UC;
++	phy->rts_thresh = U32_MAX;
+ 
+ 	if (phy->mt76->cap.has_2ghz) {
+ 		phy->mt76->sband_2g.sband.ht_cap.cap |=
+--- a/mt7996/mt7996.h
++++ b/mt7996/mt7996.h
+@@ -445,6 +445,7 @@ struct mt7996_phy {
+ 	u32 throttle_temp[2]; /* 0: critical high, 1: maximum */
+ 
+ 	u32 rxfilter;
++	u32 rts_thresh;
+ 	u64 omac_mask;
+ 
+ 	u16 noise;

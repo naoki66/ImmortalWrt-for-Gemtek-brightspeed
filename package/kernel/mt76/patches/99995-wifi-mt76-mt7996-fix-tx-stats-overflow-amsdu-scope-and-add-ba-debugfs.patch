@@ -1,0 +1,481 @@
+From: Yanghan Ye <yyh94306@gmail.com>
+Subject: [PATCH] wifi: mt76: mt7996: fix tx_stats overflow, A-MSDU scope, and add BA debugfs
+
+Fix three telemetry defects observed during high-throughput EHT320
+benchmarking and add read-only station BA session inspection:
+1. Widen tx_mpdu_attempts_cnt, tx_mpdu_success_cnt, tx_amsdu[], and
+   tx_amsdu_cnt in struct mt76_mib_stats from u32 to u64, and compute
+   percentages with div64_u64() across mt7996, mt7915, and mt792x
+   debugfs. Previously, success * 100 and tx_amsdu[i] * 100 overflowed
+   32-bit arithmetic after ~42.9M MPDUs/txds (minutes of multi-gigabit
+   traffic), producing bogus PER and A-MSDU percentages; print "N/A"
+   when attempts == 0.
+2. Print band-local RTS and ACK failure counters (rts_cnt,
+   rts_retries_cnt, ack_fail_cnt) in mt7996 tx_stats.
+3. MT_PLE_AMSDU_PACK_MSDU_CNT(i) are chip-global clear-on-read hardware
+   counters, not per-band. Accumulate them into dev->phy.mib via
+   mt7996_mac_update_amsdu_stats() under dev->mt76.mutex, print the
+   device-wide A-MSDU pack distribution once in tx_stats, harden
+   mt7996_get_et_stats() so MLD vifs without a deflink PHY resolve an
+   active link PHY, match stations by owning VIF across active links,
+   and still export device-wide A-MSDU slots safely, and bound phy.bw
+   in mt7915 fixed_rate debugfs to prevent u8 loop wraparound.
+4. Store the owning mt7996_dev pointer in struct mt7996_sta on station
+   creation, use it in both fixed_rate and a new read-only per-station
+   debugfs "ba_status" entry (avoiding racy channel-context lookups),
+   and dump the cached per-TID TX BA (buf_size, amsdu) and RX BA
+   (start_ssn, buf_size) state under dev->mt76.mutex.
+
+Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+--- a/mt76.h
++++ b/mt76.h
+@@ -1098,8 +1098,8 @@ struct mt76_mib_stats {
+ 
+ 	u32 tx_ampdu_cnt;
+ 	u32 tx_stop_q_empty_cnt;
+-	u32 tx_mpdu_attempts_cnt;
+-	u32 tx_mpdu_success_cnt;
++	u64 tx_mpdu_attempts_cnt;
++	u64 tx_mpdu_success_cnt;
+ 	u32 tx_pkt_ebf_cnt;
+ 	u32 tx_pkt_ibf_cnt;
+ 
+@@ -1128,8 +1128,8 @@ struct mt76_mib_stats {
+ 	u32 rx_vec_queue_overflow_drop_cnt;
+ 	u32 rx_ba_cnt;
+ 
+-	u32 tx_amsdu[8];
+-	u32 tx_amsdu_cnt;
++	u64 tx_amsdu[8];
++	u64 tx_amsdu_cnt;
+ 
+ 	/* mcu_muru_stats */
+ 	u32 dl_cck_cnt;
+--- a/mt7915/debugfs.c
++++ b/mt7915/debugfs.c
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: BSD-3-Clause-Clear
+ /* Copyright (C) 2020 MediaTek Inc. */
+ 
++#include <linux/math64.h>
+ #include <linux/relay.h>
+ #include "mt7915.h"
+ #include "eeprom.h"
+@@ -806,11 +807,12 @@ mt7915_tx_stats_show(struct seq_file *fi
+ 	/* Tx amsdu info */
+ 	seq_puts(file, "Tx MSDU statistics:\n");
+ 	for (i = 0; i < ARRAY_SIZE(mib->tx_amsdu); i++) {
+-		seq_printf(file, "AMSDU pack count of %d MSDU in TXD: %8d ",
++		seq_printf(file, "AMSDU pack count of %d MSDU in TXD: %8llu ",
+ 			   i + 1, mib->tx_amsdu[i]);
+ 		if (mib->tx_amsdu_cnt)
+-			seq_printf(file, "(%3d%%)\n",
+-				   mib->tx_amsdu[i] * 100 / mib->tx_amsdu_cnt);
++			seq_printf(file, "(%3llu%%)\n",
++				   div64_u64(mib->tx_amsdu[i] * 100,
++					     mib->tx_amsdu_cnt));
+ 		else
+ 			seq_puts(file, "\n");
+ 	}
+@@ -1455,6 +1457,9 @@ static ssize_t mt7915_sta_fixed_rate_set
+ 		goto out;
+ 	}
+ 
++	if (phy.bw > 3)
++		return -EINVAL;
++
+ 	phy.ldpc = (phy.bw || phy.ldpc) * GENMASK(2, 0);
+ 	for (i = 0; i <= phy.bw; i++) {
+ 		phy.sgi |= gi << (i << sta->deflink.he_cap.has_he);
+--- a/mt792x_debugfs.c
++++ b/mt792x_debugfs.c
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: BSD-3-Clause-Clear
+ /* Copyright (C) 2023 MediaTek Inc. */
+ 
++#include <linux/math64.h>
+ #include "mt792x.h"
+ 
+ static void
+@@ -49,11 +50,12 @@ int mt792x_tx_stats_show(struct seq_file
+ 
+ 	seq_puts(file, "Tx MSDU stat:\n");
+ 	for (i = 0; i < ARRAY_SIZE(mib->tx_amsdu); i++) {
+-		seq_printf(file, "AMSDU pack count of %d MSDU in TXD: %8d ",
++		seq_printf(file, "AMSDU pack count of %d MSDU in TXD: %8llu ",
+ 			   i + 1, mib->tx_amsdu[i]);
+ 		if (mib->tx_amsdu_cnt)
+-			seq_printf(file, "(%3d%%)\n",
+-				   mib->tx_amsdu[i] * 100 / mib->tx_amsdu_cnt);
++			seq_printf(file, "(%3llu%%)\n",
++				   div64_u64(mib->tx_amsdu[i] * 100,
++					     mib->tx_amsdu_cnt));
+ 		else
+ 			seq_puts(file, "\n");
+ 	}
+--- a/mt7996/debugfs.c
++++ b/mt7996/debugfs.c
+@@ -3,6 +3,7 @@
+  * Copyright (C) 2022 MediaTek Inc.
+  */
+ 
++#include <linux/math64.h>
+ #include <linux/relay.h>
+ #include "mt7996.h"
+ #include "eeprom.h"
+@@ -638,39 +639,36 @@ static void
+ mt7996_tx_stats_show_phy(struct seq_file *file, struct mt7996_phy *phy)
+ {
+ 	struct mt76_mib_stats *mib = &phy->mib;
+-	u32 attempts, success, per;
+-	int i;
++	u64 attempts, success;
+ 
+ 	mt7996_mac_update_stats(phy);
+ 	mt7996_ampdu_stat_read_phy(phy, file);
+ 
+ 	attempts = mib->tx_mpdu_attempts_cnt;
+ 	success = mib->tx_mpdu_success_cnt;
+-	per = attempts ? 100 - success * 100 / attempts : 100;
+-	seq_printf(file, "Tx attempts: %8u (MPDUs)\n", attempts);
+-	seq_printf(file, "Tx success: %8u (MPDUs)\n", success);
+-	seq_printf(file, "Tx PER: %u%%\n", per);
+-
+-	mt7996_txbf_stat_read_phy(phy, file);
++	seq_printf(file, "Tx attempts: %8llu (MPDUs)\n", attempts);
++	seq_printf(file, "Tx success: %8llu (MPDUs)\n", success);
++	if (attempts) {
++		u64 failed = attempts > success ? attempts - success : 0;
+ 
+-	/* Tx amsdu info */
+-	seq_puts(file, "Tx MSDU statistics:\n");
+-	for (i = 0; i < ARRAY_SIZE(mib->tx_amsdu); i++) {
+-		seq_printf(file, "AMSDU pack count of %d MSDU in TXD: %8d ",
+-			   i + 1, mib->tx_amsdu[i]);
+-		if (mib->tx_amsdu_cnt)
+-			seq_printf(file, "(%3d%%)\n",
+-				   mib->tx_amsdu[i] * 100 / mib->tx_amsdu_cnt);
+-		else
+-			seq_puts(file, "\n");
++		seq_printf(file, "Tx PER: %llu%%\n",
++			   div64_u64(failed * 100, attempts));
++	} else {
++		seq_puts(file, "Tx PER: N/A\n");
+ 	}
++	seq_printf(file, "Tx RTS ok: %u fail: %u ack fail: %u\n",
++		   mib->rts_cnt, mib->rts_retries_cnt, mib->ack_fail_cnt);
++
++	mt7996_txbf_stat_read_phy(phy, file);
+ }
+ 
+ static int
+ mt7996_tx_stats_show(struct seq_file *file, void *data)
+ {
+ 	struct mt7996_dev *dev = file->private;
++	struct mt76_mib_stats *mib = &dev->phy.mib;
+ 	struct mt7996_phy *phy = &dev->phy;
++	int i;
+ 
+ 	mutex_lock(&dev->mt76.mutex);
+ 
+@@ -682,6 +680,19 @@ mt7996_tx_stats_show(struct seq_file *fi
+ 	if (phy)
+ 		mt7996_tx_stats_show_phy(file, phy);
+ 
++	/* Tx amsdu info (device-wide PLE counters) */
++	seq_puts(file, "Tx MSDU statistics (device-wide):\n");
++	for (i = 0; i < ARRAY_SIZE(mib->tx_amsdu); i++) {
++		seq_printf(file, "AMSDU pack count of %d MSDU in TXD: %8llu ",
++			   i + 1, mib->tx_amsdu[i]);
++		if (mib->tx_amsdu_cnt)
++			seq_printf(file, "(%3llu%%)\n",
++				   div64_u64(mib->tx_amsdu[i] * 100,
++					     mib->tx_amsdu_cnt));
++		else
++			seq_puts(file, "\n");
++	}
++
+ 	mutex_unlock(&dev->mt76.mutex);
+ 
+ 	return 0;
+@@ -1262,10 +1273,51 @@ mt7996_queues_show(struct seq_file *s, v
+ 
+ DEFINE_SHOW_ATTRIBUTE(mt7996_queues);
+ 
++static int
++mt7996_sta_ba_status_show(struct seq_file *s, void *data)
++{
++	struct ieee80211_sta *sta = s->private;
++	struct mt7996_sta *msta = (struct mt7996_sta *)sta->drv_priv;
++	struct mt7996_dev *dev = msta->dev;
++	int tid;
++
++	if (!dev)
++		return -EINVAL;
++
++	mutex_lock(&dev->mt76.mutex);
++
++	seq_puts(s, "Cached STA BA state (per-TID):\n");
++	seq_printf(s, "TX BA mask: 0x%04x\n", msta->ba_tx_mask);
++	for (tid = 0; tid < IEEE80211_NUM_TIDS; tid++) {
++		if (!(msta->ba_tx_mask & BIT(tid)))
++			continue;
++		seq_printf(s, "  tid %2d: buf_size=%u amsdu=%u\n",
++			   tid, msta->ba_tx[tid].buf_size,
++			   msta->ba_tx[tid].amsdu);
++	}
++
++	seq_printf(s, "RX BA mask: 0x%04x\n", msta->ba_rx_mask);
++	for (tid = 0; tid < IEEE80211_NUM_TIDS; tid++) {
++		if (!(msta->ba_rx_mask & BIT(tid)))
++			continue;
++		seq_printf(s, "  tid %2d: start_ssn=%u buf_size=%u\n",
++			   tid, msta->ba_rx[tid].ssn,
++			   msta->ba_rx[tid].buf_size);
++	}
++
++	mutex_unlock(&dev->mt76.mutex);
++
++	return 0;
++}
++
++DEFINE_SHOW_ATTRIBUTE(mt7996_sta_ba_status);
++
+ void mt7996_sta_add_debugfs(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+ 			    struct ieee80211_sta *sta, struct dentry *dir)
+ {
+ 	debugfs_create_file("hw-queues", 0400, dir, sta, &mt7996_queues_fops);
++	debugfs_create_file("ba_status", 0400, dir, sta,
++			    &mt7996_sta_ba_status_fops);
+ }
+ 
+ static ssize_t mt7996_link_sta_fixed_rate_set(struct file *file,
+@@ -1276,15 +1328,14 @@ static ssize_t mt7996_link_sta_fixed_rat
+ #define LONG_PREAMBLE 1
+ 	struct ieee80211_link_sta *link_sta = file->private_data;
+ 	struct mt7996_sta *msta = (struct mt7996_sta *)link_sta->sta->drv_priv;
+-	struct mt7996_phy *link_phy = mt7996_vif_link_phy(&msta->vif->deflink);
+ 	struct mt7996_sta_link *msta_link;
+ 	struct ra_rate phy = {};
+-	struct mt7996_dev *dev;
++	struct mt7996_dev *dev = msta->dev;
+ 	char buf[100];
+ 	int ret;
+ 	u16 gi, ltf;
+ 
+-	if (!link_phy)
++	if (!dev)
+ 		return -EINVAL;
+ 
+ 	if (count >= sizeof(buf))
+@@ -1309,7 +1360,6 @@ static ssize_t mt7996_link_sta_fixed_rat
+ 	 * spe - off: 0, on: 1
+ 	 * ltf - 1xltf: 0, 2xltf: 1, 4xltf: 2
+ 	 */
+-	dev = link_phy->dev;
+ 	if (sscanf(buf, "%hhu %hhu %hhu %hhu %hu %hhu %hhu %hhu %hhu %hu",
+ 		   &phy.mode, &phy.bw, &phy.mcs, &phy.nss, &gi,
+ 		   &phy.preamble, &phy.stbc, &phy.ldpc, &phy.spe, &ltf) != 10) {
+--- a/mt7996/mac.c
++++ b/mt7996/mac.c
+@@ -3007,6 +3007,20 @@ unlock:
+ 	spin_unlock_irqrestore(&dev->recovery_lock, flags);
+ }
+ 
++void mt7996_mac_update_amsdu_stats(struct mt7996_dev *dev)
++{
++	struct mt76_mib_stats *main_mib = &dev->phy.mib;
++	int i;
++
++	/* PLE A-MSDU pack counters are device-wide and clear-on-read */
++	for (i = 0; i < ARRAY_SIZE(main_mib->tx_amsdu); i++) {
++		u32 cnt = mt76_rr(dev, MT_PLE_AMSDU_PACK_MSDU_CNT(i));
++
++		main_mib->tx_amsdu[i] += cnt;
++		main_mib->tx_amsdu_cnt += cnt;
++	}
++}
++
+ void mt7996_mac_update_stats(struct mt7996_phy *phy)
+ {
+ 	struct mt76_mib_stats *mib = &phy->mib;
+@@ -3015,6 +3029,8 @@ void mt7996_mac_update_stats(struct mt79
+ 	u32 cnt;
+ 	int i;
+ 
++	mt7996_mac_update_amsdu_stats(dev);
++
+ 	cnt = mt76_rr(dev, MT_MIB_RSCR1(band_idx));
+ 	mib->fcs_err_cnt += cnt;
+ 
+@@ -3120,12 +3136,6 @@ void mt7996_mac_update_stats(struct mt79
+ 	cnt = mt76_rr(dev, MT_MIB_BSCR17(band_idx));
+ 	mib->tx_bf_fb_cpl_cnt += cnt;
+ 
+-	for (i = 0; i < ARRAY_SIZE(mib->tx_amsdu); i++) {
+-		cnt = mt76_rr(dev, MT_PLE_AMSDU_PACK_MSDU_CNT(i));
+-		mib->tx_amsdu[i] += cnt;
+-		mib->tx_amsdu_cnt += cnt;
+-	}
+-
+ 	/* rts count */
+ 	cnt = mt76_rr(dev, MT_MIB_BTSCR5(band_idx));
+ 	mib->rts_cnt += cnt;
+--- a/mt7996/main.c
++++ b/mt7996/main.c
+@@ -1659,6 +1659,7 @@ mt7996_mac_sta_add(struct mt7996_dev *de
+ 	msta->ba_tx_mask = 0;
+ 	msta->ba_rx_mask = 0;
+ 	msta->vif = mvif;
++	msta->dev = dev;
+ 	err = mt7996_mac_sta_add_links(dev, vif, sta, links);
+ 
+ 	mutex_unlock(&dev->mt76.mutex);
+@@ -3079,20 +3080,36 @@ int mt7996_get_et_sset_count(struct ieee
+ 	return 0;
+ }
+ 
++struct mt7996_ethtool_worker_info {
++	struct mt76_ethtool_worker_info wi;
++	struct mt7996_vif *mvif;
++};
++
+ static void mt7996_ethtool_worker(void *wi_data, struct ieee80211_sta *sta)
+ {
+-	struct mt76_ethtool_worker_info *wi = wi_data;
++	struct mt7996_ethtool_worker_info *info = wi_data;
+ 	struct mt7996_sta *msta = (struct mt7996_sta *)sta->drv_priv;
+ 	struct mt7996_sta_link *msta_link;
++	unsigned long links = sta->valid_links;
++	unsigned int link_id;
+ 
+-	if (msta->vif->deflink.mt76.idx != wi->idx)
++	if (msta->vif != info->mvif)
+ 		return;
+ 
+-	msta_link = mt7996_sta_link(msta, msta->deflink_id);
+-	if (!msta_link)
++	if (!links) {
++		msta_link = mt7996_sta_link(msta, msta->deflink_id);
++		if (msta_link)
++			mt76_ethtool_worker(&info->wi, &msta_link->wcid.stats,
++					    true);
+ 		return;
++	}
+ 
+-	mt76_ethtool_worker(wi, &msta_link->wcid.stats, true);
++	for_each_set_bit(link_id, &links, IEEE80211_MLD_MAX_NUM_LINKS) {
++		msta_link = mt7996_sta_link(msta, link_id);
++		if (!msta_link)
++			continue;
++		mt76_ethtool_worker(&info->wi, &msta_link->wcid.stats, true);
++	}
+ }
+ 
+ static
+@@ -3102,20 +3119,48 @@ void mt7996_get_et_stats(struct ieee8021
+ {
+ 	struct mt7996_dev *dev = mt7996_hw_dev(hw);
+ 	struct mt7996_vif *mvif = (struct mt7996_vif *)vif->drv_priv;
+-	struct mt7996_phy *phy = mt7996_vif_link_phy(&mvif->deflink);
+-	struct mt76_mib_stats *mib = &phy->mib;
+-	struct mt76_ethtool_worker_info wi = {
+-		.data = data,
+-		.idx = mvif->deflink.mt76.idx,
++	struct mt7996_phy *phy;
++	struct mt76_mib_stats *mib;
++	struct mt7996_ethtool_worker_info info = {
++		.wi = {
++			.data = data,
++		},
++		.mvif = mvif,
+ 	};
+ 	/* See mt7996_ampdu_stat_read_phy, etc */
+ 	int i, ei = 0;
+ 
+-	if (!phy)
+-		return;
+-
+ 	mutex_lock(&dev->mt76.mutex);
+ 
++	phy = mt7996_vif_link_phy(&mvif->deflink);
++	if (!phy) {
++		unsigned int link_id;
++
++		for (link_id = 0; link_id < ARRAY_SIZE(mvif->mt76.link); link_id++) {
++			struct mt76_vif_link *mlink;
++
++			mlink = rcu_dereference_protected(mvif->mt76.link[link_id],
++							  lockdep_is_held(&dev->mt76.mutex));
++			if (!mlink)
++				continue;
++			phy = mt7996_vif_link_phy(container_of(mlink,
++							       struct mt7996_vif_link,
++							       mt76));
++			if (phy)
++				break;
++		}
++	}
++
++	if (!phy) {
++		mt7996_mac_update_amsdu_stats(dev);
++		ei = 40;
++		for (i = 0; i < ARRAY_SIZE(dev->phy.mib.tx_amsdu); i++)
++			data[ei++] = dev->phy.mib.tx_amsdu[i];
++		mutex_unlock(&dev->mt76.mutex);
++		return;
++	}
++
++	mib = &phy->mib;
+ 	mt7996_mac_update_stats(phy);
+ 
+ 	data[ei++] = mib->tx_ampdu_cnt;
+@@ -3157,8 +3202,8 @@ void mt7996_get_et_stats(struct ieee8021
+ 	data[ei++] = mib->tx_su_acked_mpdu_cnt;
+ 
+ 	/* Tx amsdu info (pack-count histogram) */
+-	for (i = 0; i < ARRAY_SIZE(mib->tx_amsdu); i++)
+-		data[ei++] = mib->tx_amsdu[i];
++	for (i = 0; i < ARRAY_SIZE(dev->phy.mib.tx_amsdu); i++)
++		data[ei++] = dev->phy.mib.tx_amsdu[i];
+ 
+ 	/* rx counters */
+ 	data[ei++] = mib->rx_fifo_full_cnt;
+@@ -3176,15 +3221,15 @@ void mt7996_get_et_stats(struct ieee8021
+ 	data[ei++] = mib->rx_ba_cnt;
+ 
+ 	/* Add values for all stations owned by this vif */
+-	wi.initial_stat_idx = ei;
+-	ieee80211_iterate_stations_atomic(hw, mt7996_ethtool_worker, &wi);
++	info.wi.initial_stat_idx = ei;
++	ieee80211_iterate_stations_atomic(hw, mt7996_ethtool_worker, &info);
+ 
+ 	mutex_unlock(&dev->mt76.mutex);
+ 
+-	if (wi.sta_count == 0)
++	if (info.wi.sta_count == 0)
+ 		return;
+ 
+-	ei += wi.worker_stat_count;
++	ei += info.wi.worker_stat_count;
+ 	if (ei != MT7996_SSTATS_LEN)
+ 		dev_err(dev->mt76.dev, "ei: %d  MT7996_SSTATS_LEN: %d",
+ 			ei, (int)MT7996_SSTATS_LEN);
+--- a/mt7996/mt7996.h
++++ b/mt7996/mt7996.h
+@@ -334,6 +334,7 @@ struct mt7996_sta {
+ 	struct mt7996_sta_ba ba_rx[IEEE80211_NUM_TIDS];
+ 
+ 	struct mt7996_vif *vif;
++	struct mt7996_dev *dev;
+ };
+ 
+ struct mt7996_vif_link {
+@@ -1045,6 +1046,7 @@ void mt7996_mac_work(struct work_struct
+ void mt7996_mac_reset_work(struct work_struct *work);
+ void mt7996_mac_dump_work(struct work_struct *work);
+ void mt7996_mac_sta_rc_work(struct work_struct *work);
++void mt7996_mac_update_amsdu_stats(struct mt7996_dev *dev);
+ void mt7996_mac_update_stats(struct mt7996_phy *phy);
+ void mt7996_mac_twt_teardown_flow(struct mt7996_dev *dev,
+ 				  struct mt7996_vif_link *link,

@@ -1,0 +1,71 @@
+From: Yanghan Ye <yyh94306@gmail.com>
+Subject: [PATCH] net: airoha: npu: validate MT7996 tx-bufid reserved memory size
+
+The AN7581 MT7996 NPU firmware unconditionally clears 0xe000 bytes (28672
+halfword token states) starting at the "tx-bufid" reserved-memory base as
+soon as WLAN_FUNC_SET_WAIT_TX_BUF_CHECK_ADDR is sent. Legacy DTBs that
+reserved only 0x6800 bytes before npu_ba allow that startup clear to
+overwrite the first 0x7800 bytes of npu_ba.
+
+Validate that "tx-bufid" reserves at least 0xe000 bytes before sending
+any WLAN memory-init mailbox commands when the MT7996 NPU firmware image
+is selected, failing cleanly with -ENOSPC so mt76 skips WLAN NPU offload
+instead of handing an undersized region to firmware.
+
+Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+--- a/drivers/net/ethernet/airoha/airoha_npu.c
++++ b/drivers/net/ethernet/airoha/airoha_npu.c
+@@ -29,6 +29,7 @@
+ #define NPU_AN7583_FIRMWARE_RV32		"airoha/an7583_npu_rv32.bin"
+ #define NPU_EN7581_FIRMWARE_RV32_MAX_SIZE	0x200000
+ #define NPU_EN7581_FIRMWARE_DATA_MAX_SIZE	0x10000
++#define NPU_EN7581_7996_TX_BUFID_MIN_SIZE	0xe000
+ #define NPU_DUMP_SIZE				512
+ #define NPU_MBOX_SIZE				SZ_4K
+ #define NPU_DMA_ADDR_MAX			0xbfffffffULL
+@@ -940,12 +941,45 @@ airoha_npu_wlan_set_reserved_memory(stru
+ 					sizeof(val), GFP_KERNEL);
+ }
+ 
++static bool airoha_npu_uses_mt7996_firmware(struct device *dev)
++{
++	const char *fw_name;
++
++	if (!dev->of_node)
++		return false;
++
++	if (of_property_read_string_index(dev->of_node, "firmware-name", 0,
++					  &fw_name))
++		return false;
++
++	return !strcmp(fw_name, NPU_EN7581_7996_FIRMWARE_RV32);
++}
++
+ static int airoha_npu_wlan_init_memory(struct airoha_npu *npu)
+ {
+ 	enum airoha_npu_wlan_set_cmd cmd = WLAN_FUNC_SET_WAIT_NPU_BAND0_ONCPU;
+ 	u32 val = 0;
+ 	int err;
+ 
++	if (airoha_npu_uses_mt7996_firmware(npu->dev)) {
++		struct resource res;
++		resource_size_t size;
++
++		err = of_reserved_mem_region_to_resource_byname(npu->dev->of_node,
++								"tx-bufid",
++								&res);
++		if (err)
++			return err;
++
++		size = resource_size(&res);
++		if (size < NPU_EN7581_7996_TX_BUFID_MIN_SIZE) {
++			dev_err(npu->dev,
++				"tx-bufid reserved memory (%pa) is smaller than required %#x\n",
++				&size, NPU_EN7581_7996_TX_BUFID_MIN_SIZE);
++			return -ENOSPC;
++		}
++	}
++
+ 	err = airoha_npu_wlan_msg_send(npu, 1, cmd, &val, sizeof(val),
+ 				       GFP_KERNEL);
+ 	if (err)
