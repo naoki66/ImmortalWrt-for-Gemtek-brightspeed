@@ -19,6 +19,8 @@
 | honk 核心 | feed 内 pin 过的预编译归档，`make download` 取回并校验；无需 rustup/zig/bpf-linker |
 | **epoch 源文件** | `feeds/naoki66_app/luci-app-naoki66-ota/root/etc/naoki66-ota-config-epoch` |
 | **epoch 锁定文件** | 编译机 `~/release-epoch.lock`，第 0 步写入，后续只读它 |
+| **feed 基线快照** | `~/release-feed-snapshot.txt`，发布成功后自动写入，供下次统计 feed 变更 |
+| **feed 变更日志** | `~/feed-changelog-YYYYMMDD.md`，写发布说明「软件包与 Feed 更新」用 |
 | **epoch 补丁** | `patches/feeds/naoki66_app/NNN-ota-config-epoch-<N>.patch`，由 `apply-feed-patches.sh` 在每次 make 时自动应用 |
 | 发布目标 | `naoki66/ImmortalWrt-for-Gemtek-brightspeed` |
 | Tag | 纯日期 `YYYYMMDD`；正式 release（非 prerelease） |
@@ -46,6 +48,15 @@ ssh alex@<internal-host> 'cd ~/ImmortalWrt-for-Pon && git pull --ff-only && \
 ```
 
 记录 `git log --oneline -10` 与 feeds 最新提交，供第 4 步写「本次更新」。
+
+**feed 变更必须单独采集**：`feeds/*` 是独立仓库，主仓库 git log 不包含它们。`scripts/sync-and-preflight.sh` 会在 feeds install 后调用 `scripts/collect-feed-changelog.sh`，生成 `~/feed-changelog-YYYYMMDD.md`：
+
+```bash
+ssh alex@<internal-host> 'cd ~/ImmortalWrt-for-Pon && \
+  bash .workbuddy/skills/immortalwrt-firmware-release/scripts/collect-feed-changelog.sh'
+```
+
+基线优先取 `~/release-feed-snapshot.txt`（每次发布成功后由 `publish-release.sh` 写入各 feed HEAD），缺失时回退到最近一次 Release 日期或最近 7 天；可用 `--since YYYY-MM-DD` 手动指定。该产物是第 4 步「软件包与 Feed 更新」小节的唯一来源。
 
 ### 2. 预检（不可跳过）
 
@@ -80,7 +91,7 @@ ssh alex@<internal-host> 'nohup bash ~/release-scripts/build-all-j4.sh \
 - 章节顺序：`本次更新`（首行）→ 镜像文件 → 升级说明 → 引导程序 → 重置后的默认值 → 已知问题 → `校验` → `版本`（后置）
 - 两行 OTA 指令写在**「校验」章节内**、各独占一行：`OTA: config-epoch=<N>` + `OTA: wipe-config`（不写首行；后端逐行解析，位置不影响生效，但必须全篇各出现一次）。`<N>` **从 `~/release-epoch.lock` 读取，禁止手填**
 - epoch 递增 → 用「不兼容变更 / 默认不保留配置」模板；epoch 沿用 → 用「同代兼容 / 默认保留配置」模板
-- 本次更新条目来自第 1 步的 git log
+- 本次更新条目来自第 1 步的 git log；**feed 更新必须并入 `~/feed-changelog-YYYYMMDD.md` 的「软件包与 Feed 更新」小节**，作为 `###` 子节附在「本次更新」下，不能只写「同步最新 feed」
 - 镜像表、升级说明、重置默认值（管理地址只出现一次；Wi-Fi 默认值按设备区分）、引导链接、开源声明齐全
 - 资产清单与实际一致：默认「4 个 itb」；含 AP 时「5 个 itb」；禁止上传 SHA256 校验附件、manifest/config/buildinfo
 
@@ -95,7 +106,7 @@ ssh alex@<internal-host> 'bash ~/publish-release.sh YYYYMMDD ~/release-notes-YYY
 # 含 AP：EXPECTED_ITBS=5；只上传镜像，校验使用 GitHub asset.digest
 ```
 
-脚本内建校验：说明中 `OTA: config-epoch=<N>` 恰好一次、镜像内置 epoch == N、FIT magic、tag 空闲；发布后自动比对全部 asset digest 与本地 sha256sum。
+脚本内建校验：说明中 `OTA: config-epoch=<N>` 恰好一次、镜像内置 epoch == N、FIT magic、tag 空闲；发布后自动比对全部 asset digest 与本地 sha256sum，并把各 feed 当前 HEAD 写入 `~/release-feed-snapshot.txt`，作为下次 feed 变更统计的基线。
 
 **若发布后用户要求改说明**：用 `gh release edit <tag> --repo <target> --notes-file <file>` 同步线上 Release，不能只改本地文件。
 
@@ -132,6 +143,7 @@ epoch 规则：**每次流程开始由用户确认**，写入 `~/release-epoch.l
 10. **epoch 编译后才确定 → 整套重编**（2026-11-27 实际发生，五个镜像 + Release 说明返工）→ 根治：第 0 步先问、写 lock、编译前对齐 feed 源。
 11. **feed 补丁残留导致 `feeds update` 失败**（「本地修改将被合并操作覆盖」）→ 备份 `git -C feeds/<feed> diff`，`git -C feeds/<feed> reset --hard origin/main`，重跑同步后由 `apply-feed-patches.sh` 重新应用补丁；切勿丢弃未备份的用户改动。
 12. **staging 里 libwebsockets 混合变体 → 固件内 ttyd 段错误**（2026-11-28 实际发生，系统终端打不开）→ 用不带 lws 变体的 `.config` 做过单包编译后，openssl 变体的 `Build/InstallDev` 覆盖 staging，只手工还原 `.so.23` 与 `lws_config.h` 会漏掉 `libwebsockets.a`；ttyd 链接行同时链 `.a` 与 `.so`，本地 `lws_create_context` 优先，full 头编译的 `lws_context_creation_info`（1032 B）被按 openssl 布局（1024 B）读取 → 字段错位段错误。**lws 不重编就不会重新 InstallDev，混合态会静默进入固件**。根治：第 3 步的 `lws_staging_gate()` + 编译后 `role_ops_cgi` 校验；单包编译务必用选中 `libwebsockets-full=y` 的发布 config。
+13. **跟随分支的 git 包复用旧源码缓存 → 编进旧二进制**（2026-11-29 实际发生，AP 一直提示 ac-agent 升级）→ `ac-agent`/`ac-controller` 用 `PKG_SOURCE_VERSION:=main`，而 `dl/<name>-<PKG_VERSION>.tar.zst` 在 `PKG_VERSION` 不变时会被原样复用：11/15 抓的 `ac-agent-0.3.0.tar.zst` 缺 `protocol_version`，11/25 与 11/29 两次编译都打入旧 agent，页面永远提示升级。根治：`build-all-j4.sh` 的 `moving_source_gate()` 在编译前删除移动引用包的 `dl` 缓存、build_dir 与旧 apk；同时建议协议变更时 bump `PKG_VERSION`，否则新旧二进制都自报 0.3.0。
 
 ## 日志噪音（不要据此判失败）
 
