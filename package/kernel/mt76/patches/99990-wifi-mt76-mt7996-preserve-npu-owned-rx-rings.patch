@@ -1,0 +1,83 @@
+From: Yanghan Ye <yyh94306@gmail.com>
+Subject: [PATCH] wifi: mt76: mt7996: preserve NPU-owned RX ring ownership
+
+Do not initialize host NAPI, buffers, descriptor completion bits, or ring
+indices for RX queues owned by the NPU. TXFREE queues use a distinct flag
+that lacks MT_QFLAG_NPU, so generic DMA cleanup/reset otherwise treats their
+NPU-owned descriptors as host-owned. Keep RRO setup on the NPU side while
+offload is active and schedule only registered NAPIs from the IRQ tasklet.
+
+Bind MT_RXQ_TXFREE_BAND0 to the NPU only on MT7996; MT7992 uses
+MT_RXQ_MAIN_WA for its NPU TXFREE ring.
+
+--- a/dma.c
++++ b/dma.c
+@@ -897,6 +897,9 @@ mt76_dma_rx_cleanup(struct mt76_dev *dev, struct mt76_queue *q)
+ 	if (!q->ndesc)
+ 		return;
+ 
++	if (mt76_queue_is_npu_txfree(q))
++		return;
++
+ 	if (mt76_queue_is_npu(q)) {
+ 		mt76_npu_queue_cleanup(dev, q);
+ 		return;
+@@ -941,1 +944,5 @@ mt76_dma_rx_reset(struct mt76_dev *dev, enum mt76_rxq_id qid)
+-		return;
++		return;
++	if (mt76_queue_is_npu_txfree(q) ||
++	    (mt76_npu_device_active(dev) && mt76_queue_is_wed_rro(q)))
++		return;
++
+@@ -1168,7 +1175,8 @@ mt76_dma_init(struct mt76_dev *dev,
+ 	init_completion(&dev->mmio.wed_reset_complete);
+ 
+ 	mt76_for_each_q_rx(dev, i) {
+-		if (mt76_queue_is_wed_rro(&dev->q_rx[i]))
++		if (mt76_queue_is_wed_rro(&dev->q_rx[i]) ||
++		    mt76_queue_is_npu_txfree(&dev->q_rx[i]))
+ 			continue;
+ 
+ 		mt76_dma_rx_queue_init(dev, i, poll);
+--- a/mt7996/dma.c
++++ b/mt7996/dma.c
+@@ -641,6 +641,9 @@ void mt7996_dma_rro_start(struct mt7996_dev *dev)
+ 		return;
+ 	}
+ 
++	if (mt76_npu_device_active(&dev->mt76))
++		return;
++
+ 	if (is_mt7996(&dev->mt76)) {
+ 		mt76_queue_rx_init(dev, MT_RXQ_MSDU_PAGE_BAND1,
+ 				   mt76_dma_rx_poll);
+@@ -901,1 +904,2 @@ int mt7996_dma_init(struct mt7996_dev *dev)
+-			} else if (mt76_npu_device_active(&dev->mt76)) {
++			} else if (is_mt7996(&dev->mt76) &&
++				   mt76_npu_device_active(&dev->mt76)) {
+@@ -1042,1 +1046,5 @@ void mt7996_dma_reset(struct mt7996_dev *dev, bool force)
+-		mt76_queue_reset(dev, q, true);
++		if (mt76_npu_device_active(&dev->mt76) &&
++		    !mtk_wed_device_active(&dev->mt76.mmio.wed) &&
++		    mt7996_has_hwrro(dev) && mt76_queue_is_wed_rro(q))
++			continue;
++		mt76_queue_reset(dev, q, true);
+--- a/mt7996/mmio.c
++++ b/mt7996/mmio.c
+@@ -754,1 +754,2 @@ static void mt7996_irq_tasklet(struct tasklet_struct *t)
+-		if (intr1 & MT_INT_RX_TXFREE_EXT)
++		if ((intr1 & MT_INT_RX_TXFREE_EXT) &&
++		    dev->mt76.napi[MT_RXQ_TXFREE_BAND2].dev)
+@@ -757,1 +758,2 @@ static void mt7996_irq_tasklet(struct tasklet_struct *t)
+-		if (intr1 & MT_INT_RX_DONE_BAND2_EXT)
++		if ((intr1 & MT_INT_RX_DONE_BAND2_EXT) &&
++		    dev->mt76.napi[MT_RXQ_BAND2].dev)
+@@ -760,1 +762,2 @@ static void mt7996_irq_tasklet(struct tasklet_struct *t)
+-		if (intr1 & MT_INT_RX_TXFREE_BAND1_EXT)
++		if ((intr1 & MT_INT_RX_TXFREE_BAND1_EXT) &&
++		    dev->mt76.napi[MT_RXQ_BAND1_WA].dev)
+@@ -795,1 +798,1 @@ static void mt7996_irq_tasklet(struct tasklet_struct *t)
+-		if ((intr & MT_INT_RX(i)))
++		if ((intr & MT_INT_RX(i)) && dev->mt76.napi[i].dev)
+ 			napi_schedule(&dev->mt76.napi[i]);
+ 	}

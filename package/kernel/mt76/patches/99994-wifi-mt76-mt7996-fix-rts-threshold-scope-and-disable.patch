@@ -85,7 +85,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 +			if (need_reset) {
 +				dev_warn(dev->mt76.dev,
 +					 "failed to roll back RTS threshold, triggering full reset\n");
-+				mt7996_schedule_full_reset(dev);
++				queue_work(dev->mt76.wq, &dev->reset_work);
 +			}
 +			goto out;
 +		}
@@ -138,9 +138,10 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  }
 --- a/mt7996/init.c
 +++ b/mt7996/init.c
-@@ -487,6 +487,7 @@ mt7996_init_wiphy_band(struct ieee80211_
+@@ -554,7 +554,8 @@ mt7996_init_wiphy_band(struct ieee80211_
  	phy->slottime = 9;
  	phy->beacon_rate = -1;
+ 	phy->txpower = INT_MIN;
  	phy->rxfilter = MT_WF_RFCR_DROP_OTHER_UC;
 +	phy->rts_thresh = U32_MAX;
  
@@ -148,11 +149,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  		phy->mt76->sband_2g.sband.ht_cap.cap |=
 --- a/mt7996/mt7996.h
 +++ b/mt7996/mt7996.h
-@@ -445,6 +445,7 @@ struct mt7996_phy {
- 	u32 throttle_temp[2]; /* 0: critical high, 1: maximum */
- 
+@@ -480,2 +480,3 @@ struct mt7996_phy {
  	u32 rxfilter;
 +	u32 rts_thresh;
  	u64 omac_mask;
- 
- 	u16 noise;

@@ -101,7 +101,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	INIT_WORK(&dev->wed_rro.work, mt7996_wed_rro_work);
  	INIT_LIST_HEAD(&dev->wed_rro.poll_list);
 +	INIT_LIST_HEAD(&dev->wed_rro.page_cache);
-+	for (idx = 0; idx < ARRAY_SIZE(dev->wed_rro.page_map); idx++)
++	for (int idx = 0; idx < ARRAY_SIZE(dev->wed_rro.page_map); idx++)
 +		INIT_LIST_HEAD(&dev->wed_rro.page_map[idx]);
  	spin_lock_init(&dev->wed_rro.lock);
  

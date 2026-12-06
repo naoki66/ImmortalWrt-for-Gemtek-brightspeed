@@ -78,8 +78,8 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	else if (!cfg80211_reg_can_beacon(phy->mt76->hw->wiphy, chandef,
  					  NL80211_IFTYPE_AP))
  		req.switch_reason = CH_SWITCH_DFS;
-@@ -4951,6 +4953,11 @@ int mt7996_mcu_set_chan_info(struct mt79
- 				 &req, sizeof(req), true);
+@@ -4743,6 +4745,11 @@ int __mt7996_mcu_set_chan_info(struct mt
+ 	return ret;
  }
  
 +int mt7996_mcu_set_chan_info(struct mt7996_phy *phy, u16 tag)
@@ -92,11 +92,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	struct cfg80211_chan_def *chandef = &phy->mt76->chandef;
 --- a/mt7996/mt7996.h
 +++ b/mt7996/mt7996.h
-@@ -871,6 +871,7 @@ int mt7996_mcu_add_rate_ctrl(struct mt79
- 			     struct ieee80211_vif *vif, u8 link_id,
- 			     bool changed);
+@@ -908,2 +908,3 @@
  int mt7996_set_channel(struct mt76_phy *mphy);
 +int __mt7996_mcu_set_chan_info(struct mt7996_phy *phy, u16 tag, bool sta);
  int mt7996_mcu_set_chan_info(struct mt7996_phy *phy, u16 tag);
- int mt7996_mcu_set_punct(struct mt7996_phy *phy);
- int mt7996_mcu_set_tx(struct mt7996_dev *dev, struct ieee80211_vif *vif,
