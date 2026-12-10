@@ -1,0 +1,515 @@
+From: Antigravity <antigravity@local>
+Subject: [PATCH] net: airoha: ppe: allocate dynamic UPDMEM SMAC slots for IPv6 and sync all PPEs
+
+Unlike IPv4 FOE entries (which store the full 48-bit egress source MAC
+inline), Airoha PPE IPv6 FOE entries store only a 4-bit smac_id indexing
+the PPE UPDMEM SMAC table (15 programmable slots 0..14; 0xf keeps the
+original SMAC).
+
+Two bugs break IPv6 hardware offloading on DSA user ports, macvlans, and
+multi-PPE topologies such as AN7581 (PPE1 + PPE2):
+1. airoha_ppe_foe_entry_prepare() hardcodes smac_id = port->id, ignoring
+   data->eth.h_source. For any IPv6 flow egressing a DSA user port (lan3,
+   lan4), a macvlan WAN (wan1, wan2), or a bridge whose MAC differs from
+   the conduit GDM port, once the flow binds (>30 pps) the PPE rewrites
+   the egress SMAC to the conduit GDM's MAC instead of the routed
+   interface's MAC, causing upstream switches to drop traffic.
+2. airoha_ppe_init_upd_mem() only programs REG_UPDMEM_CTRL(0) (PPE1) and
+   never initializes PPE2 (REG_UPDMEM_CTRL(1)), leaving PPE2's UPDMEM
+   all zeros. Any IPv6 flow entering a PPE2-bound port (such as 10G GDM2)
+   gets rewritten with SMAC 00:00:00:00:00:00.
+
+Keep GDM static slots 1..4 in ppe->smac[], allocate refcounted dynamic
+slots 5..14 on demand when an IPv6 flow's h_source differs from the static
+GDM slot, program every PPE (0..num_ppe-1) with ACK polling, replay all
+valid slots in airoha_ppe_hw_init() after NPU init, release dynamic slot
+references when flows are removed or fail to install, and update debugfs
+to display the resolved IPv6 SMAC, smac_id, FE MAC ranges, and UPDMEM
+table instead of formatting smac_id bits as raw MAC bytes.
+
+---
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -590,6 +590,7 @@
+ 	 */
+ 	struct airoha_gdm_dev *egress_dev;
+ 	struct list_head gc_node;
++	u8 smac_id;
+ 
+ 	/* Must be last --ends in a flexible-array member. */
+ 	struct airoha_foe_entry data;
+@@ -736,6 +737,22 @@
+ #define AIROHA_RXD4_PPE_CPU_REASON	GENMASK(20, 16)
+ #define AIROHA_RXD4_FOE_ENTRY		GENMASK(15, 0)
+ 
++/* PPE UPDMEM holds 15 programmable SMAC entries (indices 0..14); index 0xf
++ * instructs the PPE to keep the original source MAC unchanged. Indices 1..4
++ * are reserved for GDM ports 1..4; indices 5..14 are allocated dynamically
++ * for IPv6 flows whose egress source MAC differs from the conduit GDM port
++ * (e.g. DSA user ports, bridges, macvlans).
++ */
++#define AIROHA_PPE_SMAC_DYN_BASE	5
++#define AIROHA_PPE_SMAC_MAX		15
++#define AIROHA_PPE_SMAC_KEEP		0xf
++
++struct airoha_ppe_smac_entry {
++	u8 addr[ETH_ALEN];
++	bool valid;
++	u32 refcnt;
++};
++
+ struct airoha_ppe {
+ 	struct airoha_ppe_dev dev;
+ 	struct airoha_eth *eth;
+@@ -751,6 +768,8 @@
+ 	struct airoha_foe_stats *foe_stats;
+ 	dma_addr_t foe_stats_dma;
+ 
++	struct airoha_ppe_smac_entry smac[AIROHA_PPE_SMAC_MAX];
++
+ 	atomic64_t drop[__AIROHA_PPE_DROP_MAX];
+ 
+ 	struct dentry *debugfs_dir;
+@@ -884,6 +903,8 @@
+ int airoha_ppe_init(struct airoha_eth *eth);
+ void airoha_ppe_deinit(struct airoha_eth *eth);
+ void airoha_ppe_init_upd_mem(struct airoha_gdm_dev *dev, const u8 *addr);
++bool airoha_ppe_smac_read(struct airoha_ppe *ppe, u8 smac_id, u8 *addr,
++			  u32 *refcnt);
+ u32 airoha_ppe_get_total_num_entries(struct airoha_ppe *ppe);
+ struct airoha_foe_entry *airoha_ppe_foe_get_entry(struct airoha_ppe *ppe,
+ 						  u32 hash);
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -168,6 +168,147 @@
+ 		      __field_prep(FP_EGRESS_MTU_MASK(index), len));
+ }
+ 
++static int airoha_ppe_write_upd_mem(struct airoha_eth *eth, u8 smac_id,
++				    const u8 *addr)
++{
++	u32 lo = (addr[2] << 24) | (addr[3] << 16) | (addr[4] << 8) | addr[5];
++	u32 hi = (addr[0] << 8) | addr[1];
++	int i, err;
++
++	if (smac_id >= AIROHA_PPE_SMAC_MAX)
++		return -EINVAL;
++
++	for (i = 0; i < eth->soc->num_ppe; i++) {
++		u32 val;
++
++		airoha_fe_wr(eth, REG_UPDMEM_DATA(i), lo);
++		wmb();
++		airoha_fe_wr(eth, REG_UPDMEM_CTRL(i),
++			     FIELD_PREP(PPE_UPDMEM_ADDR_MASK, smac_id) |
++			     PPE_UPDMEM_WR_MASK | PPE_UPDMEM_REQ_MASK);
++		err = read_poll_timeout_atomic(airoha_fe_rr, val,
++					       val & PPE_UPDMEM_ACK_MASK,
++					       10, 100, false, eth,
++					       REG_UPDMEM_CTRL(i));
++		if (err)
++			return err;
++
++		airoha_fe_wr(eth, REG_UPDMEM_DATA(i), hi);
++		wmb();
++		airoha_fe_wr(eth, REG_UPDMEM_CTRL(i),
++			     FIELD_PREP(PPE_UPDMEM_ADDR_MASK, smac_id) |
++			     FIELD_PREP(PPE_UPDMEM_OFFSET_MASK, 1) |
++			     PPE_UPDMEM_WR_MASK | PPE_UPDMEM_REQ_MASK);
++		err = read_poll_timeout_atomic(airoha_fe_rr, val,
++					       val & PPE_UPDMEM_ACK_MASK,
++					       10, 100, false, eth,
++					       REG_UPDMEM_CTRL(i));
++		if (err)
++			return err;
++	}
++
++	return 0;
++}
++
++static int airoha_ppe_smac_get(struct airoha_ppe *ppe, u8 port_id,
++			       const u8 *addr, u8 *smac_id)
++{
++	int i, free_slot = -1, evict_slot = -1, slot, err;
++
++	if (!ppe)
++		return -EINVAL;
++
++	spin_lock_bh(&ppe_lock);
++
++	if (port_id < AIROHA_PPE_SMAC_DYN_BASE &&
++	    ppe->smac[port_id].valid &&
++	    ether_addr_equal(ppe->smac[port_id].addr, addr)) {
++		*smac_id = port_id;
++		spin_unlock_bh(&ppe_lock);
++		return 0;
++	}
++
++	for (i = AIROHA_PPE_SMAC_DYN_BASE; i < AIROHA_PPE_SMAC_MAX; i++) {
++		if (ppe->smac[i].valid) {
++			if (ether_addr_equal(ppe->smac[i].addr, addr)) {
++				ppe->smac[i].refcnt++;
++				*smac_id = i;
++				spin_unlock_bh(&ppe_lock);
++				return 0;
++			}
++			if (!ppe->smac[i].refcnt && evict_slot < 0)
++				evict_slot = i;
++		} else if (free_slot < 0) {
++			free_slot = i;
++		}
++	}
++
++	slot = free_slot >= 0 ? free_slot : evict_slot;
++	if (slot < 0) {
++		spin_unlock_bh(&ppe_lock);
++		return -EOPNOTSUPP;
++	}
++
++	err = airoha_ppe_write_upd_mem(ppe->eth, slot, addr);
++	if (err) {
++		spin_unlock_bh(&ppe_lock);
++		return err;
++	}
++
++	ether_addr_copy(ppe->smac[slot].addr, addr);
++	ppe->smac[slot].valid = true;
++	ppe->smac[slot].refcnt = 1;
++	*smac_id = slot;
++
++	spin_unlock_bh(&ppe_lock);
++
++	return 0;
++}
++
++static void airoha_ppe_smac_put_locked(struct airoha_ppe *ppe, u8 smac_id)
++{
++	lockdep_assert_held(&ppe_lock);
++
++	if (!ppe || smac_id < AIROHA_PPE_SMAC_DYN_BASE ||
++	    smac_id >= AIROHA_PPE_SMAC_MAX)
++		return;
++
++	if (ppe->smac[smac_id].refcnt > 0)
++		ppe->smac[smac_id].refcnt--;
++}
++
++static void airoha_ppe_smac_put(struct airoha_ppe *ppe, u8 smac_id)
++{
++	if (!ppe || smac_id < AIROHA_PPE_SMAC_DYN_BASE ||
++	    smac_id >= AIROHA_PPE_SMAC_MAX)
++		return;
++
++	spin_lock_bh(&ppe_lock);
++	airoha_ppe_smac_put_locked(ppe, smac_id);
++	spin_unlock_bh(&ppe_lock);
++}
++
++bool airoha_ppe_smac_read(struct airoha_ppe *ppe, u8 smac_id, u8 *addr,
++			  u32 *refcnt)
++{
++	bool valid = false;
++
++	if (!ppe || smac_id >= AIROHA_PPE_SMAC_MAX)
++		return false;
++
++	spin_lock_bh(&ppe_lock);
++	if (ppe->smac[smac_id].valid) {
++		valid = true;
++		if (addr)
++			ether_addr_copy(addr, ppe->smac[smac_id].addr);
++		if (refcnt)
++			*refcnt = ppe->smac[smac_id].refcnt;
++	}
++	spin_unlock_bh(&ppe_lock);
++
++	return valid;
++}
++
+ static void airoha_ppe_hw_init(struct airoha_ppe *ppe)
+ {
+ 	u32 sram_ppe_num_data_entries = PPE_SRAM_NUM_ENTRIES, sram_num_entries;
+@@ -296,6 +437,17 @@
+ 			airoha_ppe_set_xmit_frame_size(dev);
+ 		}
+ 	}
++
++	/* Replay all cached SMAC entries to every PPE after NPU init so both
++	 * PPE1 and PPE2 hold identical UPDMEM contents.
++	 */
++	spin_lock_bh(&ppe_lock);
++	for (i = 0; i < AIROHA_PPE_SMAC_MAX; i++) {
++		if (!ppe->smac[i].valid)
++			continue;
++		airoha_ppe_write_upd_mem(eth, i, ppe->smac[i].addr);
++	}
++	spin_unlock_bh(&ppe_lock);
+ }
+ 
+ static void airoha_ppe_flow_mangle_eth(const struct flow_action_entry *act, void *eth)
+@@ -523,16 +675,19 @@
+ 					struct net_device *netdev, int type,
+ 					struct airoha_flow_data *data,
+ 					int l4proto, u8 dsfield,
+-					struct airoha_gdm_dev **egress_dev)
++					struct airoha_gdm_dev **egress_dev,
++					u8 *smac_id_out)
+ {
+ 	u32 qdata = FIELD_PREP(AIROHA_FOE_SHAPER_ID, 0x7f), ports_pad, val;
+ 	u32 pon_tag = 0;
+ 	int wlan_etype = -EINVAL, dsa_port = airoha_get_dsa_port(&netdev);
+ 	struct airoha_foe_mac_info_common *l2;
+-	u8 smac_id = 0xf;
++	u8 smac_id = AIROHA_PPE_SMAC_KEEP;
+ 
+ 	memset(hwe, 0, sizeof(*hwe));
+ 	*egress_dev = NULL;
++	if (smac_id_out)
++		*smac_id_out = AIROHA_PPE_SMAC_KEEP;
+ 
+ 	val = FIELD_PREP(AIROHA_FOE_IB1_BIND_STATE, AIROHA_FOE_STATE_BIND) |
+ 	      FIELD_PREP(AIROHA_FOE_IB1_BIND_PACKET_TYPE, type) |
+@@ -615,7 +770,13 @@
+ 				/* PON NBOQ and QDMA CHAN both carry T-CONT or LLID. */
+ 				val |= FIELD_PREP(AIROHA_FOE_IB2_NBQ, channel);
+ 
+-			smac_id = port->id;
++			if (type >= PPE_PKT_TYPE_IPV6_ROUTE_3T) {
++				err = airoha_ppe_smac_get(eth->ppe, port->id,
++							  data->eth.h_source,
++							  &smac_id);
++				if (err)
++					return err;
++			}
+ 		}
+ 	}
+ 
+@@ -684,6 +845,9 @@
+ 		l2->etype = ETH_P_PPP_SES;
+ 	}
+ 
++	if (smac_id_out)
++		*smac_id_out = smac_id;
++
+ 	return 0;
+ }
+ 
+@@ -1336,6 +1500,8 @@
+ 		airoha_ppe_foe_commit_entry(ppe, &e->data, e->hash, false);
+ 		e->hash = 0xffff;
+ 	}
++	airoha_ppe_smac_put_locked(ppe, e->smac_id);
++	e->smac_id = AIROHA_PPE_SMAC_KEEP;
+ 	if (e->type == FLOW_TYPE_L2_SUBFLOW) {
+ 		hlist_del_init(&e->l2_subflow_node);
+ 		kfree(e);
+@@ -1476,6 +1642,7 @@
+ 	hlist_add_head(&f->l2_subflow_node, &e->l2_flows);
+ 	f->type = FLOW_TYPE_L2_SUBFLOW;
+ 	f->hash = hash;
++	f->smac_id = AIROHA_PPE_SMAC_KEEP;
+ 
+ 	return 0;
+ }
+@@ -1491,7 +1658,7 @@
+ 
+ 	err = airoha_ppe_foe_entry_prepare(ppe->eth, hwe, dev,
+ 					   PPE_PKT_TYPE_BRIDGE, data, 0, 0,
+-					   &egress_dev);
++					   &egress_dev, NULL);
+ 	if (err)
+ 		return false;
+ 
+@@ -1919,7 +2086,7 @@
+ 	struct airoha_flow_data data = {};
+ 	struct net_device *odev = NULL;
+ 	struct flow_action_entry *act;
+-	u8 dsfield = 0, l4proto = 0;
++	u8 dsfield = 0, l4proto = 0, smac_id = AIROHA_PPE_SMAC_KEEP;
+ 	struct airoha_foe_entry hwe;
+ 	int err, i, offload_type;
+ 	u16 addr_type = 0;
+@@ -2073,7 +2240,7 @@
+ 
+ 	err = airoha_ppe_foe_entry_prepare(eth, &hwe, odev, offload_type,
+ 					   &data, l4proto, dsfield,
+-					   &egress_dev);
++					   &egress_dev, &smac_id);
+ 	if (err) {
+ 		if (err == -EOPNOTSUPP && egress_dev &&
+ 		    test_bit(AIROHA_DEV_F_PON, &egress_dev->flags)) {
+@@ -2095,7 +2262,8 @@
+ 
+ 		if (offload_type == PPE_PKT_TYPE_BRIDGE) {
+ 			airoha_ppe_drop_inc(eth->ppe, AIROHA_PPE_DROP_PORTS);
+-			return -EOPNOTSUPP;
++			err = -EOPNOTSUPP;
++			goto put_smac;
+ 		}
+ 
+ 		flow_rule_match_ports(rule, &ports);
+@@ -2103,7 +2271,8 @@
+ 		data.dst_port = ports.key->dst;
+ 	} else if (offload_type != PPE_PKT_TYPE_BRIDGE) {
+ 		airoha_ppe_drop_inc(eth->ppe, AIROHA_PPE_DROP_PORTS);
+-		return -EOPNOTSUPP;
++		err = -EOPNOTSUPP;
++		goto put_smac;
+ 	}
+ 
+ 	if (addr_type == FLOW_DISSECTOR_KEY_IPV4_ADDRS) {
+@@ -2131,7 +2300,8 @@
+ 
+ 		if (offload_type == PPE_PKT_TYPE_BRIDGE) {
+ 			airoha_ppe_drop_inc(eth->ppe, AIROHA_PPE_DROP_ACTION);
+-			return -EOPNOTSUPP;
++			err = -EOPNOTSUPP;
++			goto put_smac;
+ 		}
+ 
+ 		switch (act->mangle.htype) {
+@@ -2147,28 +2317,32 @@
+ 			break;
+ 		default:
+ 			airoha_ppe_drop_inc(eth->ppe, AIROHA_PPE_DROP_ACTION);
+-			return -EOPNOTSUPP;
++			err = -EOPNOTSUPP;
++			goto put_smac;
+ 		}
+ 
+ 		if (err) {
+ 			airoha_ppe_drop_inc(eth->ppe, AIROHA_PPE_DROP_ACTION);
+-			return err;
++			goto put_smac;
+ 		}
+ 	}
+ 
+ 	if (addr_type == FLOW_DISSECTOR_KEY_IPV4_ADDRS) {
+ 		err = airoha_ppe_foe_entry_set_ipv4_tuple(&hwe, &data, true);
+ 		if (err)
+-			return err;
++			goto put_smac;
+ 	}
+ 
+ 	e = kzalloc(sizeof(*e), GFP_KERNEL);
+-	if (!e)
+-		return -ENOMEM;
++	if (!e) {
++		err = -ENOMEM;
++		goto put_smac;
++	}
+ 
+ 	INIT_LIST_HEAD(&e->gc_node);
+ 	e->cookie = f->cookie;
+ 	e->egress_dev = egress_dev;
++	e->smac_id = smac_id;
+ 	memcpy(&e->data, &hwe, sizeof(e->data));
+ 
+ 	err = airoha_ppe_foe_flow_commit_entry(eth->ppe, e);
+@@ -2185,7 +2359,10 @@
+ remove_foe_entry:
+ 	airoha_ppe_foe_flow_remove_entry(eth->ppe, e);
+ free_entry:
++	smac_id = e->smac_id;
+ 	kfree(e);
++put_smac:
++	airoha_ppe_smac_put(eth->ppe, smac_id);
+ 
+ 	return err;
+ }
+@@ -2438,20 +2615,16 @@
+ {
+ 	struct airoha_gdm_port *port = dev->port;
+ 	struct airoha_eth *eth = dev->eth;
+-	u32 val;
++	struct airoha_ppe *ppe = eth->ppe;
++
++	if (!ppe || port->id >= AIROHA_PPE_SMAC_DYN_BASE)
++		return;
+ 
+-	val = (addr[2] << 24) | (addr[3] << 16) | (addr[4] << 8) | addr[5];
+-	airoha_fe_wr(eth, REG_UPDMEM_DATA(0), val);
+-	airoha_fe_wr(eth, REG_UPDMEM_CTRL(0),
+-		     FIELD_PREP(PPE_UPDMEM_ADDR_MASK, port->id) |
+-		     PPE_UPDMEM_WR_MASK | PPE_UPDMEM_REQ_MASK);
+-
+-	val = (addr[0] << 8) | addr[1];
+-	airoha_fe_wr(eth, REG_UPDMEM_DATA(0), val);
+-	airoha_fe_wr(eth, REG_UPDMEM_CTRL(0),
+-		     FIELD_PREP(PPE_UPDMEM_ADDR_MASK, port->id) |
+-		     FIELD_PREP(PPE_UPDMEM_OFFSET_MASK, 1) |
+-		     PPE_UPDMEM_WR_MASK | PPE_UPDMEM_REQ_MASK);
++	spin_lock_bh(&ppe_lock);
++	ether_addr_copy(ppe->smac[port->id].addr, addr);
++	ppe->smac[port->id].valid = true;
++	airoha_ppe_write_upd_mem(eth, port->id, addr);
++	spin_unlock_bh(&ppe_lock);
+ }
+ 
+ struct airoha_ppe_dev *airoha_ppe_get_dev(struct device *dev)
+--- a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
+@@ -77,6 +77,7 @@
+ 		struct airoha_foe_entry *hwe;
+ 		u32 type, state, ib2, data;
+ 		bool ipv6 = false;
++		int smac_id = -1;
+ 
+ 		hwe = airoha_ppe_foe_get_entry(ppe, i);
+ 		if (!hwe)
+@@ -169,11 +170,21 @@
+ 
+ 		*((__be32 *)h_dest) = cpu_to_be32(l2->dest_mac_hi);
+ 		*((__be16 *)&h_dest[4]) = cpu_to_be16(l2->dest_mac_lo);
+-		*((__be32 *)h_source) = cpu_to_be32(l2->src_mac_hi);
++		if (type >= PPE_PKT_TYPE_IPV6_ROUTE_3T) {
++			smac_id = FIELD_GET(AIROHA_FOE_MAC_SMAC_ID,
++					    l2->src_mac_hi);
++			if (!airoha_ppe_smac_read(ppe, smac_id, h_source, NULL))
++				eth_zero_addr(h_source);
++		} else {
++			*((__be32 *)h_source) = cpu_to_be32(l2->src_mac_hi);
++		}
+ 
+-		seq_printf(m, " eth=%pM->%pM etype=%04x data=%08x"
++		seq_printf(m, " eth=%pM->%pM", h_source, h_dest);
++		if (smac_id >= 0)
++			seq_printf(m, " smac=%d", smac_id);
++		seq_printf(m, " etype=%04x data=%08x"
+ 			      " vlan=%d,%d ib1=%08x ib2=%08x",
+-			   h_source, h_dest, l2->etype, data,
++			   l2->etype, data,
+ 			   l2->vlan1, l2->vlan2, hwe->ib1, ib2);
+ 		if (airoha_ppe_flow_stats_available(ppe))
+ 			seq_printf(m, " packets=%llu bytes=%llu\n",
+@@ -216,6 +227,14 @@
+ 		   airoha_fe_rr(eth, REG_FE_VIP_PORT_EN));
+ 	seq_printf(m, "fe_ifc_port_en: %08x\n",
+ 		   airoha_fe_rr(eth, REG_FE_IFC_PORT_EN));
++	seq_printf(m, "fe_wan_mac: %06x [%06x..%06x]\n",
++		   airoha_fe_rr(eth, REG_FE_WAN_MAC_H),
++		   airoha_fe_rr(eth, REG_FE_MAC_LMIN(REG_FE_WAN_MAC_H)),
++		   airoha_fe_rr(eth, REG_FE_MAC_LMAX(REG_FE_WAN_MAC_H)));
++	seq_printf(m, "fe_lan_mac: %06x [%06x..%06x]\n",
++		   airoha_fe_rr(eth, REG_FE_LAN_MAC_H),
++		   airoha_fe_rr(eth, REG_FE_MAC_LMIN(REG_FE_LAN_MAC_H)),
++		   airoha_fe_rr(eth, REG_FE_MAC_LMAX(REG_FE_LAN_MAC_H)));
+ 
+ 	for (i = 0; i < eth->soc->num_ppe; i++) {
+ 		u32 cport = airoha_fe_rr(
+@@ -229,6 +248,15 @@
+ 			   FIELD_GET(DFT_CPORT_MASK(AIROHA_GDM2_IDX), cport));
+ 	}
+ 
++	for (i = 0; i < AIROHA_PPE_SMAC_MAX; i++) {
++		u8 addr[ETH_ALEN];
++		u32 refcnt = 0;
++
++		if (airoha_ppe_smac_read(ppe, i, addr, &refcnt))
++			seq_printf(m, "smac[%u]: %pM ref=%u\n", i, addr,
++				   refcnt);
++	}
++
+ 	return 0;
+ }
+ DEFINE_SHOW_ATTRIBUTE(airoha_ppe_debugfs_config);
