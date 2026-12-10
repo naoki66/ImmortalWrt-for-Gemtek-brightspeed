@@ -1,0 +1,63 @@
+From: Antigravity <antigravity@local>
+Subject: [PATCH] net: macvlan: add ndo_fill_forward_path
+
+macvlan has no ndo_fill_forward_path, so dev_fill_forward_path() stops at
+the macvlan device and reports it as the egress DEV_PATH_ETHERNET. Flow
+offload then hands the macvlan netdev to the Ethernet driver as the output
+device, and drivers such as Airoha AN7581 (airoha_ppe.c) that validate the
+egress device against their own GDM port list reject it with -EINVAL,
+silently keeping macvlan WAN traffic off the hardware path.
+
+Report the macvlan as DEV_PATH_ETHERNET and continue the walk from
+vlan->lowerdev, like vlan_dev_fill_forward_path() does. Guard
+MACVLAN_MODE_BRIDGE traffic targeting a sibling macvlan on the same lower
+port with -EOPNOTSUPP so intra-port software bridging is never bypassed.
+The first path entry still carries the macvlan device, so
+nft_dev_path_info() preserves the macvlan source MAC in h_source.
+
+---
+--- a/drivers/net/macvlan.c
++++ b/drivers/net/macvlan.c
+@@ -1172,6 +1172,34 @@
+ 	return READ_ONCE(vlan->lowerdev->ifindex);
+ }
+ 
++static int macvlan_fill_forward_path(struct net_device_path_ctx *ctx,
++				     struct net_device_path *path)
++{
++	struct macvlan_dev *vlan = netdev_priv(ctx->dev);
++	struct net_device *lowerdev = READ_ONCE(vlan->lowerdev);
++
++	if (!lowerdev)
++		return -EINVAL;
++
++	/* In bridge mode, frames addressed to a sibling macvlan on the same
++	 * lower device are forwarded internally in software rather than sent
++	 * out through lowerdev.
++	 */
++	if (vlan->mode == MACVLAN_MODE_BRIDGE && vlan->port) {
++		u8 daddr[ETH_ALEN + 2] __aligned(8) = {};
++
++		ether_addr_copy(daddr, ctx->daddr);
++		if (macvlan_hash_lookup(vlan->port, daddr))
++			return -EOPNOTSUPP;
++	}
++
++	path->type = DEV_PATH_ETHERNET;
++	path->dev = ctx->dev;
++	ctx->dev = lowerdev;
++
++	return 0;
++}
++
+ static const struct ethtool_ops macvlan_ethtool_ops = {
+ 	.get_link		= ethtool_op_get_link,
+ 	.get_link_ksettings	= macvlan_ethtool_get_link_ksettings,
+@@ -1203,6 +1231,7 @@
+ 	.ndo_netpoll_cleanup	= macvlan_dev_netpoll_cleanup,
+ #endif
+ 	.ndo_get_iflink		= macvlan_dev_get_iflink,
++	.ndo_fill_forward_path	= macvlan_fill_forward_path,
+ 	.ndo_features_check	= passthru_features_check,
+ 	.ndo_hwtstamp_get	= macvlan_hwtstamp_get,
+ 	.ndo_hwtstamp_set	= macvlan_hwtstamp_set,
