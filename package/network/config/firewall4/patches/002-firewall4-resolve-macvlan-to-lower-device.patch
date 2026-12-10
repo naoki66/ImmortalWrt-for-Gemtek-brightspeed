@@ -1,0 +1,122 @@
+From: Antigravity <antigravity@local>
+Subject: [PATCH] firewall4: resolve stacked virtual and software offload devices
+
+resolve_lower_devices() previously only recursed when ubus reported
+devtype "vlan" or "bridge". Stacked virtual devices such as macvlan have
+no sysfs DEVTYPE (and ubus reports devtype "ethernet"), so a macvlan WAN
+was listed as itself instead of its lower port (e.g. a DSA user port or
+physical NIC). Once macvlan implements ndo_fill_forward_path(), the kernel
+resolves the flow to that lower device and nft_flowtable_find_dev()
+rejects the flow if the lower device is not in the flowtable.
+
+Additionally, kernel 6.18 carries the upstream flowtable forward-path
+validation check for software flowtables too, but resolve_offload_devices()
+bypassed resolve_lower_devices() when flow_offloading_hw was disabled,
+causing software flow offloading to fail silently on bridged or macvlan
+interfaces.
+
+Read sysfs /sys/class/net/<dev>/uevent DEVTYPE first (so DSA user ports
+with DEVTYPE=dsa and WLAN interfaces never recurse into their conduit),
+recurse through lower_* for vlan, bridge, macvlan, and stacked virtual
+devices without a physical "device" symlink (preserving leaf fallback for
+non-bridge devices without lower_* links), and resolve lower devices for
+both hardware and software flowtable modes.
+
+---
+--- a/root/usr/share/ucode/fw4.uc
++++ b/root/usr/share/ucode/fw4.uc
+@@ -439,26 +439,64 @@
+ 	return fields;
+ }
+ 
++function read_sysfs_devtype(devname) {
++	let fd = fs.open(`/sys/class/net/${devname}/uevent`, "r");
++	let devtype = null;
++
++	if (fd) {
++		let line;
++
++		while ((line = fd.read("line")) != null) {
++			let m = match(line, /^DEVTYPE=(.+?)\r?\n?$/);
++
++			if (m) {
++				devtype = m[1];
++				break;
++			}
++		}
++
++		fd.close();
++	}
++
++	return devtype;
++}
++
+ function resolve_lower_devices(devstatus, devname) {
+ 	let dir = fs.opendir(`/sys/class/net/${devname}`);
+ 	let devs = [];
+ 
+ 	if (dir) {
+-		switch (devstatus[devname]?.devtype) {
+-		case 'vlan':
+-		case 'bridge':
++		let devinfo = devstatus?.[devname];
++		let devtype = read_sysfs_devtype(devname) || devinfo?.devtype;
++		let recurse = false;
++
++		if (devtype == 'vlan' || devtype == 'bridge') {
++			recurse = true;
++		}
++		else if (devtype != 'dsa' && devtype != 'wlan') {
++			/* Stacked virtual devices such as macvlan have no
++			   sysfs DEVTYPE (and ubus reports "ethernet") and no
++			   physical "device" symlink, yet expose lower_* links.
++			   Recurse into those lower devices so the flowtable
++			   hooks the underlying port that dev_fill_forward_path()
++			   resolves to. */
++			if (devinfo?.type == 'macvlan' ||
++			    !fs.access(`/sys/class/net/${devname}/device`))
++				recurse = true;
++		}
++
++		if (recurse) {
+ 			let e;
+ 
+ 			while ((e = dir.read()) != null)
+ 				if (index(e, "lower_") === 0)
+ 					push(devs, ...resolve_lower_devices(devstatus, substr(e, 6)));
+ 
+-			break;
+-
+-		default:
++			if (!length(devs) && devtype != 'bridge')
++				push(devs, devname);
++		}
++		else {
+ 			push(devs, devname);
+-
+-			break;
+ 		}
+ 
+ 		dir.close();
+@@ -579,12 +617,19 @@
+ 		let devices = this.resolve_hw_offload_devices();
+ 
+ 		if (!devices) {
++			let devstatus = null;
++			let bus = ubus.connect();
++
++			if (bus) {
++				devstatus = bus.call("network.device", "status") || {};
++				bus.disconnect();
++			}
++
+ 			devices = [];
+ 
+ 			for (let zone in this.zones())
+ 				for (let device in zone.related_physdevs)
+-					if (fs.access(`/sys/class/net/${device}`))
+-						push(devices, device);
++					push(devices, ...resolve_lower_devices(devstatus, device));
+ 
+ 			devices = sort(uniq(devices));
+ 		}
