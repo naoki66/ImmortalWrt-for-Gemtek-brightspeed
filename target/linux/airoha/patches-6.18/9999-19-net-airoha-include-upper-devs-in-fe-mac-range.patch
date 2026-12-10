@@ -1,0 +1,291 @@
+From: Antigravity <antigravity@local>
+Subject: [PATCH] net: airoha: include upper devices in FE My-MAC range
+
+Airoha FE uses REG_FE_LAN_MAC_{H,LMIN,LMAX} and REG_FE_WAN_MAC_{H,LMIN,LMAX}
+to classify incoming frames as L3-routed ("My-MAC") versus L2-bridged.
+airoha_set_macaddr() only scans registered GDM netdevs, omitting upper
+devices such as DSA user ports (lan3, lan4), macvlan WANs (wan1, wan2),
+and bridges (br-lan) whose MACs extend beyond the GDM port range.
+
+Factor out airoha_update_fe_mac_range() to walk all registered transitive
+upper devices (netdev_walk_all_upper_dev_rcu) of each LAN/WAN GDM port and
+expand [LMIN, LMAX] for upper devices sharing the same 3-byte OUI, warning
+once without failing if an upper device uses a different OUI. Register a
+netdevice notifier in airoha_probe() (and unregister it in airoha_remove())
+so FE MAC ranges stay up to date when DSA ports, macvlans, bridges, or
+MAC addresses are added, removed, or changed regardless of port-role swaps.
+
+---
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -809,6 +809,8 @@
+ 	struct airoha_qdma qdma[AIROHA_MAX_NUM_QDMA];
+ 	struct airoha_gdm_port *ports[AIROHA_MAX_NUM_GDM_PORTS];
+ 
++	struct notifier_block netdev_nb;
++
+ #ifdef CONFIG_AIROHA_PON_COMPAT
+ 	/* Optional legacy xPON register/IRQ compatibility view. */
+ 	void __iomem *pon_switch_regs;
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -10,6 +10,7 @@
+ #include <linux/of_net.h>
+ #include <linux/of_reserved_mem.h>
+ #include <linux/if_vlan.h>
++#include <linux/netdevice.h>
+ #include <linux/pcs/pcs.h>
+ #include <linux/platform_device.h>
+ #include <linux/slab.h>
+@@ -98,16 +99,63 @@
+ 	airoha_qdma_set_irqmask(irq_bank, index, mask, 0);
+ }
+ 
+-static int airoha_set_macaddr(struct airoha_gdm_dev *dev, const u8 *addr)
++struct airoha_fe_mac_walk_ctx {
++	const u8 *ref_addr;
++	u32 lmin;
++	u32 lmax;
++};
++
++static int airoha_fe_mac_upper_walk(struct net_device *upper_dev,
++				    struct netdev_nested_priv *priv)
++{
++	struct airoha_fe_mac_walk_ctx *ctx = priv->data;
++	u32 val;
++
++	if (upper_dev->reg_state != NETREG_REGISTERED ||
++	    !is_valid_ether_addr(upper_dev->dev_addr))
++		return 0;
++
++	if (memcmp(ctx->ref_addr, upper_dev->dev_addr, 3)) {
++		netdev_warn_once(upper_dev,
++				 "MAC OUI %02x:%02x:%02x differs from Airoha FE base %02x:%02x:%02x; L3 HW offload may not match\n",
++				 upper_dev->dev_addr[0],
++				 upper_dev->dev_addr[1],
++				 upper_dev->dev_addr[2],
++				 ctx->ref_addr[0], ctx->ref_addr[1],
++				 ctx->ref_addr[2]);
++		return 0;
++	}
++
++	val = (upper_dev->dev_addr[3] << 16) |
++	      (upper_dev->dev_addr[4] << 8) | upper_dev->dev_addr[5];
++	if (val < ctx->lmin)
++		ctx->lmin = val;
++	if (val > ctx->lmax)
++		ctx->lmax = val;
++
++	return 0;
++}
++
++static int airoha_update_fe_mac_range(struct airoha_eth *eth, bool is_lan,
++				      struct airoha_gdm_dev *override_dev,
++				      const u8 *override_addr)
+ {
+ 	u8 ref_addr[ETH_ALEN] __aligned(2);
+-	struct airoha_eth *eth = dev->eth;
+-	u32 reg, val, lmin, lmax;
++	struct airoha_fe_mac_walk_ctx ctx;
++	struct netdev_nested_priv priv = {
++		.data = &ctx,
++	};
++	u32 reg, val, lmin = U32_MAX, lmax = 0;
++	bool found = false;
+ 	int i;
+ 
+ 	eth_zero_addr(ref_addr);
+-	lmin = (addr[3] << 16) | (addr[4] << 8) | addr[5];
+-	lmax = lmin;
++	if (override_dev && override_addr) {
++		lmin = (override_addr[3] << 16) | (override_addr[4] << 8) |
++		       override_addr[5];
++		lmax = lmin;
++		found = true;
++	}
+ 
+ 	for (i = 0; i < ARRAY_SIZE(eth->ports); i++) {
+ 		struct airoha_gdm_port *port = eth->ports[i];
+@@ -121,55 +169,140 @@
+ 			struct net_device *netdev;
+ 
+ 			iter_dev = port->devs[j];
+-			if (!iter_dev || iter_dev == dev)
++			if (!iter_dev || iter_dev == override_dev)
+ 				continue;
+ 
+-			if (airoha_is_lan_gdm_dev(iter_dev) !=
+-			    airoha_is_lan_gdm_dev(dev))
++			if (airoha_is_lan_gdm_dev(iter_dev) != is_lan)
+ 				continue;
+ 
+ 			netdev = netdev_from_priv(iter_dev);
+ 			if (netdev->reg_state != NETREG_REGISTERED)
+ 				continue;
+ 
+-			ether_addr_copy(ref_addr, netdev->dev_addr);
++			if (is_zero_ether_addr(ref_addr))
++				ether_addr_copy(ref_addr, netdev->dev_addr);
+ 			val = (netdev->dev_addr[3] << 16) |
+ 			      (netdev->dev_addr[4] << 8) | netdev->dev_addr[5];
+ 			if (val < lmin)
+ 				lmin = val;
+ 			if (val > lmax)
+ 				lmax = val;
++			found = true;
+ 		}
+ 	}
+ 
+-	if (!is_zero_ether_addr(ref_addr) && memcmp(ref_addr, addr, 3)) {
+-		/* According to the HW design, hw mac address MSBs must be
+-		 * the same for each net_device with the same LAN/WAN
+-		 * configuration.
+-		 */
+-		struct net_device *netdev = netdev_from_priv(dev);
++	if (!found)
++		return 0;
+ 
+-		dev_warn(eth->dev,
+-			 "%s: wrong mac addr, MSBs must be %02x:%02x:%02x\n",
+-			 netdev->name, ref_addr[0], ref_addr[1],
+-			 ref_addr[2]);
+-		dev_warn(eth->dev, "FE hw forwarding won't work properly\n");
++	if (override_dev && override_addr) {
++		if (!is_zero_ether_addr(ref_addr) &&
++		    memcmp(ref_addr, override_addr, 3)) {
++			/* According to the HW design, hw mac address MSBs must be
++			 * the same for each net_device with the same LAN/WAN
++			 * configuration.
++			 */
++			struct net_device *netdev = netdev_from_priv(override_dev);
+ 
+-		return -EINVAL;
++			dev_warn(eth->dev,
++				 "%s: wrong mac addr, MSBs must be %02x:%02x:%02x\n",
++				 netdev->name, ref_addr[0], ref_addr[1],
++				 ref_addr[2]);
++			dev_warn(eth->dev, "FE hw forwarding won't work properly\n");
++
++			return -EINVAL;
++		}
++		ether_addr_copy(ref_addr, override_addr);
+ 	}
+ 
+-	reg = airoha_is_lan_gdm_dev(dev) ? REG_FE_LAN_MAC_H : REG_FE_WAN_MAC_H;
+-	val = (addr[0] << 16) | (addr[1] << 8) | addr[2];
+-	airoha_fe_wr(eth, reg, val);
++	/* Include upper devices (DSA user ports, macvlans, bridges, VLANs)
++	 * sharing the same 3-byte OUI so the FE L3-vs-L2 My-MAC classifier
++	 * recognizes routed frames addressed to them.
++	 */
++	ctx.ref_addr = ref_addr;
++	ctx.lmin = lmin;
++	ctx.lmax = lmax;
++	rcu_read_lock();
++	for (i = 0; i < ARRAY_SIZE(eth->ports); i++) {
++		struct airoha_gdm_port *port = eth->ports[i];
++		int j;
+ 
+-	airoha_fe_wr(eth, REG_FE_MAC_LMIN(reg), lmin);
+-	airoha_fe_wr(eth, REG_FE_MAC_LMAX(reg), lmax);
++		if (!port)
++			continue;
++
++		for (j = 0; j < ARRAY_SIZE(port->devs); j++) {
++			struct airoha_gdm_dev *iter_dev = port->devs[j];
++			struct net_device *netdev;
++
++			if (!iter_dev)
++				continue;
++
++			if (airoha_is_lan_gdm_dev(iter_dev) != is_lan)
++				continue;
++
++			netdev = netdev_from_priv(iter_dev);
++			if (netdev->reg_state != NETREG_REGISTERED)
++				continue;
++
++			netdev_walk_all_upper_dev_rcu(netdev,
++						      airoha_fe_mac_upper_walk,
++						      &priv);
++		}
++	}
++	rcu_read_unlock();
++
++	lmin = ctx.lmin;
++	lmax = ctx.lmax;
++
++	reg = is_lan ? REG_FE_LAN_MAC_H : REG_FE_WAN_MAC_H;
++	val = (ref_addr[0] << 16) | (ref_addr[1] << 8) | ref_addr[2];
++	if (override_dev || airoha_fe_rr(eth, reg) != val)
++		airoha_fe_wr(eth, reg, val);
++	if (override_dev || airoha_fe_rr(eth, REG_FE_MAC_LMIN(reg)) != lmin)
++		airoha_fe_wr(eth, REG_FE_MAC_LMIN(reg), lmin);
++	if (override_dev || airoha_fe_rr(eth, REG_FE_MAC_LMAX(reg)) != lmax)
++		airoha_fe_wr(eth, REG_FE_MAC_LMAX(reg), lmax);
++
++	return 0;
++}
++
++static int airoha_set_macaddr(struct airoha_gdm_dev *dev, const u8 *addr)
++{
++	int err;
++
++	err = airoha_update_fe_mac_range(dev->eth, airoha_is_lan_gdm_dev(dev),
++					 dev, addr);
++	if (err)
++		return err;
+ 
+ 	airoha_ppe_init_upd_mem(dev, addr);
+ 
+ 	return 0;
+ }
+ 
++static int airoha_netdev_event(struct notifier_block *nb, unsigned long event,
++			       void *ptr)
++{
++	struct airoha_eth *eth = container_of(nb, struct airoha_eth, netdev_nb);
++
++	if (!test_bit(DEV_STATE_REGISTERED, &eth->state))
++		return NOTIFY_DONE;
++
++	switch (event) {
++	case NETDEV_REGISTER:
++	case NETDEV_UNREGISTER:
++	case NETDEV_UP:
++	case NETDEV_CHANGEADDR:
++	case NETDEV_CHANGEUPPER:
++		airoha_update_fe_mac_range(eth, true, NULL, NULL);
++		airoha_update_fe_mac_range(eth, false, NULL, NULL);
++		break;
++	default:
++		break;
++	}
++
++	return NOTIFY_DONE;
++}
++
+ static void airoha_set_gdm_port_fwd_cfg(struct airoha_eth *eth, u32 addr,
+ 					u32 val)
+ {
+@@ -5150,6 +5283,11 @@
+ 	if (err)
+ 		goto error_napi_stop;
+ 
++	eth->netdev_nb.notifier_call = airoha_netdev_event;
++	err = register_netdevice_notifier(&eth->netdev_nb);
++	if (err)
++		goto error_napi_stop;
++
+ 	airoha_eth_dbgfs_dir = debugfs_create_dir("airoha_eth", NULL);
+ 	debugfs_create_file("qdma", 0444, airoha_eth_dbgfs_dir, eth,
+ 			    &airoha_qdma_debugfs_fops);
+@@ -5203,6 +5341,8 @@
+ 	struct airoha_eth *eth = platform_get_drvdata(pdev);
+ 	int i;
+ 
++	unregister_netdevice_notifier(&eth->netdev_nb);
++
+ #ifdef CONFIG_AIROHA_PON_COMPAT
+ 	WRITE_ONCE(airoha_pon_eth, NULL);
+ #endif
