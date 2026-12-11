@@ -1,5 +1,5 @@
---- a/drivers/phy/airoha/phy-airoha-pcie.c
-+++ b/drivers/phy/airoha/phy-airoha-pcie.c
+--- a/drivers/phy/airoha/phy-an7581-pcie.c
++++ b/drivers/phy/airoha/phy-an7581-pcie.c
 @@ -162,7 +162,7 @@
  				 REG_PCIE_PMA_FORCE_DA_PXP_CDR_PR_PIEYE_PWDB,
  				 PCIE_FORCE_DA_PXP_CDR_PR_PWDB);

@@ -47,7 +47,7 @@
 # Invoked through bash on purpose: the scripts are committed as 100644, like
 # the other scripts/*.sh in this tree, so they carry no executable bit.
 
-.PHONY: feed-patches feed-providers
+.PHONY: feed-patches feed-providers feed-iptv-preset
 
 feed-patches:
 	@bash $(TOPDIR)/scripts/apply-feed-patches.sh
@@ -55,4 +55,12 @@ feed-patches:
 feed-providers:
 	@bash $(TOPDIR)/scripts/select-feed-providers.sh
 
-prepare-tmpinfo: feed-patches feed-providers
+# Apply the preset before scanning PKG_RELEASE and before rtp2httpd is built.
+# The provider hook has already resolved the installed package links.
+feed-iptv-preset: feed-patches feed-providers
+	@tool="$(TOPDIR)/package/feeds/naoki66_app/luci-app-naoki66-iptvserver/tools/integrate-feeds.py"; \
+	if [ -f "$$tool" ] && [ -f "$(TOPDIR)/package/feeds/packages/rtp2httpd/Makefile" ]; then \
+		python3 "$$tool" "$(TOPDIR)"; \
+	fi
+
+prepare-tmpinfo: feed-iptv-preset

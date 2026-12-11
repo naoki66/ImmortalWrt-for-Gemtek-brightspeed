@@ -1,0 +1,41 @@
+From: Yanghan Ye <yyh94306@gmail.com>
+Subject: [PATCH] wifi: mt76: mt7996: expose 16th TX A-MPDU bucket in ethtool stats
+
+Hardware accumulates 16 TX A-MPDU length buckets (MT7996_TX_AGG_CNT_NUM),
+but mt7996_get_et_stats() only exported the first 15 buckets (0-1 through
+224-247), omitting the top open-ended bucket (248+ MPDUs, used by EHT).
+
+Expose the 16th bucket as "tx_ampdu_len:248+" appended after the existing
+driver/MIB stats (at index 60, before the 35 per-VIF station worker stats
+at indices 61..95, giving 96 total) so existing driver/MIB stat indices
+0..59 remain stable.
+
+Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+---
+--- a/mt7996/main.c
++++ b/mt7996/main.c
+@@ -2941,6 +2941,7 @@ static const char mt7996_gstrings_stats[
+ 	"rx_pfdrop_cnt",
+ 	"rx_vec_queue_overflow_drop_cnt",
+ 	"rx_ba_cnt",
++	"tx_ampdu_len:248+",
+ 
+ 	/* per vif counters */
+ 	"v_tx_mode_cck",
+@@ -3052,7 +3053,7 @@ void mt7996_get_et_stats(struct ieee8021
+ 	data[ei++] = mib->tx_bf_ibf_ppdu_cnt;
+ 
+ 	/* Tx ampdu stat */
+-	for (i = 0; i < 15 /*ARRAY_SIZE(bound)*/; i++)
++	for (i = 0; i < MT7996_TX_AGG_CNT_NUM - 1; i++)
+ 		data[ei++] = phy->mt76->aggr_stats[i];
+ 	data[ei++] = phy->mib.ba_miss_cnt;
+ 
+@@ -3098,6 +3099,7 @@ void mt7996_get_et_stats(struct ieee8021
+ 	data[ei++] = mib->rx_pfdrop_cnt;
+ 	data[ei++] = mib->rx_vec_queue_overflow_drop_cnt;
+ 	data[ei++] = mib->rx_ba_cnt;
++	data[ei++] = phy->mt76->aggr_stats[MT7996_TX_AGG_CNT_NUM - 1];
+ 
+ 	/* Add values for all stations owned by this vif */
+ 	wi.initial_stat_idx = ei;

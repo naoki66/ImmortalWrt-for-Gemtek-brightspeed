@@ -1,0 +1,119 @@
+From: Yanghan Ye <yyh94306@gmail.com>
+Subject: [PATCH] wifi: mt76: mt7996: fix TX A-MPDU histogram register base and debugfs buckets
+
+MT_TX_AGG_CNT() started at MIB_TRDR1 instead of MIB_TRDR0 across
+MT7996/MT7992/MT7990, shifting every hardware A-MPDU length bucket by
+one, and debugfs tx_stats only printed 15 of the 16 hardware buckets,
+hiding the top open-ended bucket (above bound[14]).
+
+Base MT_TX_AGG_CNT() on MIB_TRDR0 (0xa24/0xb20/0xc10), define
+MT7996_TX_AGG_CNT_NUM (16) for hardware counter reads/resets and
+debugfs output, display the 16th debugfs bucket as an open-ended
+"N+" range, and format the unsigned u32 histogram counts with %u.
+
+Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+---
+--- a/mt7996/debugfs.c
++++ b/mt7996/debugfs.c
+@@ -468,7 +468,7 @@ static void
+ mt7996_ampdu_stat_read_phy(struct mt7996_phy *phy, struct seq_file *file)
+ {
+ 	struct mt7996_dev *dev = phy->dev;
+-	int bound[15], range[8], i;
++	int bound[MT7996_TX_AGG_CNT_NUM - 1], range[MT7996_TX_AGG_CNT_NUM / 2], i;
+ 	u8 band_idx = phy->mt76->band_idx;
+ 
+ 	/* Tx ampdu stat */
+@@ -485,10 +485,11 @@ mt7996_ampdu_stat_read_phy(struct mt7996
+ 	for (i = 0; i < ARRAY_SIZE(bound) - 1; i++)
+ 		seq_printf(file, "%3d -%3d | ",
+ 			   bound[i] + 1, bound[i + 1]);
++	seq_printf(file, "%7d+ | ", bound[ARRAY_SIZE(bound) - 1] + 1);
+ 
+ 	seq_puts(file, "\nCount:  ");
+-	for (i = 0; i < ARRAY_SIZE(bound); i++)
+-		seq_printf(file, "%8d | ", phy->mt76->aggr_stats[i]);
++	for (i = 0; i < MT7996_TX_AGG_CNT_NUM; i++)
++		seq_printf(file, "%8u | ", phy->mt76->aggr_stats[i]);
+ 	seq_puts(file, "\n");
+ 
+ 	seq_printf(file, "BA miss count: %d\n", phy->mib.ba_miss_cnt);
+--- a/mt7996/mac.c
++++ b/mt7996/mac.c
+@@ -2095,7 +2095,7 @@ void mt7996_mac_reset_counters(struct mt
+ 	u8 band_idx = phy->mt76->band_idx;
+ 	int i;
+ 
+-	for (i = 0; i < 16; i++)
++	for (i = 0; i < MT7996_TX_AGG_CNT_NUM; i++)
+ 		mt76_rr(dev, MT_TX_AGG_CNT(band_idx, i));
+ 
+ 	phy->mt76->survey_time = ktime_get_boottime();
+@@ -3086,7 +3086,7 @@ void mt7996_mac_update_stats(struct mt79
+ 	cnt = mt76_rr(dev, MT_MIB_BFTFCR(band_idx));
+ 	mib->ack_fail_cnt += cnt;
+ 
+-	for (i = 0; i < 16; i++) {
++	for (i = 0; i < MT7996_TX_AGG_CNT_NUM; i++) {
+ 		cnt = mt76_rr(dev, MT_TX_AGG_CNT(band_idx, i));
+ 		phy->mt76->aggr_stats[i] += cnt;
+ 	}
+--- a/mt7996/mmio.c
++++ b/mt7996/mmio.c
+@@ -55,7 +55,7 @@ static const u32 mt7996_offs[] = {
+ 	[MIB_BSCR6]		= 0x9e4,
+ 	[MIB_BSCR7]		= 0x9e8,
+ 	[MIB_BSCR17]		= 0xa10,
+-	[MIB_TRDR1]		= 0xa28,
++	[MIB_TRDR0]		= 0xa24,
+ 	[MIB_TSCR0]		= 0x6b0,
+ 	[MIB_TSCR1]		= 0x6b4,
+ 	[MIB_TSCR2]		= 0x6b8,
+@@ -100,7 +100,7 @@ static const u32 mt7992_offs[] = {
+ 	[MIB_BSCR6]		= 0xae0,
+ 	[MIB_BSCR7]		= 0xae4,
+ 	[MIB_BSCR17]		= 0xb0c,
+-	[MIB_TRDR1]		= 0xb24,
++	[MIB_TRDR0]		= 0xb20,
+ 	[MIB_TSCR0]		= 0x6b0,
+ 	[MIB_TSCR1]		= 0x6b4,
+ 	[MIB_TSCR2]		= 0x6b8,
+@@ -145,7 +145,7 @@ static const u32 mt7990_offs[] = {
+ 	[MIB_BSCR6]		= 0xbd0,
+ 	[MIB_BSCR7]		= 0xbd4,
+ 	[MIB_BSCR17]		= 0xbfc,
+-	[MIB_TRDR1]		= 0xc14,
++	[MIB_TRDR0]		= 0xc10,
+ 	[MIB_TSCR0]		= 0x750,
+ 	[MIB_TSCR1]		= 0x754,
+ 	[MIB_TSCR2]		= 0x758,
+--- a/mt7996/mt7996.h
++++ b/mt7996/mt7996.h
+@@ -112,6 +112,7 @@
+ #define MT7996_MAX_STA_TWT_AGRT		8
+ #define MT7996_MIN_TWT_DUR		64
+ #define MT7996_MAX_QUEUE		(__MT_RXQ_MAX +	__MT_MCUQ_MAX + 3)
++#define MT7996_TX_AGG_CNT_NUM		16
+ 
+ /* NOTE: used to map mt76_rates. idx may change if firmware expands table */
+ #define MT7996_BASIC_RATES_TBL		31
+--- a/mt7996/regs.h
++++ b/mt7996/regs.h
+@@ -63,7 +63,7 @@ enum offs_rev {
+ 	MIB_BSCR6,
+ 	MIB_BSCR7,
+ 	MIB_BSCR17,
+-	MIB_TRDR1,
++	MIB_TRDR0,
+ 	MIB_TSCR0,
+ 	MIB_TSCR1,
+ 	MIB_TSCR2,
+@@ -343,7 +343,7 @@ enum offs_rev {
+ 
+ #define MT_MIB_BFTFCR(_band)			MT_WF_MIB(_band, 0x5d0)
+ 
+-#define MT_TX_AGG_CNT(_band, n)			MT_WF_MIB(_band, __OFFS(MIB_TRDR1) + ((n) << 2))
++#define MT_TX_AGG_CNT(_band, n)			MT_WF_MIB(_band, __OFFS(MIB_TRDR0) + ((n) << 2))
+ #define MT_MIB_ARNG(_band, n)			MT_WF_MIB(_band, 0x0b0 + ((n) << 2))
+ #define MT_MIB_ARNCR_RANGE(val, n)		(((val) >> ((n) << 4)) & GENMASK(9, 0))
+ 

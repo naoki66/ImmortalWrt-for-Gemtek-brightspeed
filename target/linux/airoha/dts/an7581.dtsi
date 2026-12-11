@@ -406,7 +406,7 @@
 				    "multi_sgmii",
 				    "hsgmii_rate_adp","pcs_ana";
 
-			phys = <&usb0_phy PHY_TYPE_USB3>;
+			phys = <&scuclk AIROHA_SCU_SERDES_USB1>;
 
 			airoha,scu = <&scuclk>;
 
@@ -457,9 +457,8 @@
 			compatible = "airoha,an7581-usb-phy";
 			reg = <0x0 0x1fac0000 0x0 0x10000>;
 
-			airoha,scu = <&scuclk>;
 			airoha,usb2-monitor-clk-sel = <1>;
-			airoha,serdes-port = <AIROHA_SCU_SERDES_USB1>;
+			phys = <&scuclk AIROHA_SCU_SERDES_USB1>;
 
 			#phy-cells = <1>;
 		};
@@ -480,9 +479,8 @@
 			compatible = "airoha,an7581-usb-phy";
 			reg = <0x0 0x1fae0000 0x0 0x10000>;
 
-			airoha,scu = <&scuclk>;
 			airoha,usb2-monitor-clk-sel = <2>;
-			airoha,serdes-port = <AIROHA_SCU_SERDES_USB2>;
+			phys = <&scuclk AIROHA_SCU_SERDES_USB2>;
 
 			#phy-cells = <1>;
 		};

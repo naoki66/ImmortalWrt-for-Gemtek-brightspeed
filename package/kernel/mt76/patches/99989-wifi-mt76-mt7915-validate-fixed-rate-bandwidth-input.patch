@@ -1,0 +1,48 @@
+From: Yanghan Ye <yyh94306@gmail.com>
+Subject: [PATCH] wifi: mt76: mt7915: bound bandwidth in fixed_rate debugfs
+
+mt7915_sta_fixed_rate_set() parsed bandwidth directly into u8 phy.bw
+without bounds checking and then looped for (i = 0; i <= phy.bw; i++)
+with a u8 loop counter, shifting gi and he_ltf by (i << has_he). A
+value > CMD_CBW_160MHZ can cause out-of-range shifts, and phy.bw == 255
+causes an infinite loop due to u8 wraparound.
+
+Parse bandwidth into an unsigned int temporary before narrowing to
+phy.bw and reject values > CMD_CBW_160MHZ with -EINVAL so the shift
+loop is always bounded, preserving automatic-rate fallback when fewer
+than 8 fields are given.
+
+Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+---
+--- a/mt7915/debugfs.c
++++ b/mt7915/debugfs.c
+@@ -1423,6 +1423,7 @@ static ssize_t mt7915_sta_fixed_rate_set
+ 	struct sta_phy phy = {};
+ 	char buf[100];
+ 	int ret;
++	unsigned int bw;
+ 	u32 field;
+ 	u8 i, gi, he_ltf;
+ 
+@@ -1446,8 +1447,8 @@ static ssize_t mt7915_sta_fixed_rate_set
+ 	 * stbc - off: 0, on: 1
+ 	 * he_ltf - 1xltf: 0, 2xltf: 1, 4xltf: 2
+ 	 */
+-	if (sscanf(buf, "%hhu %hhu %hhu %hhu %hhu %hhu %hhu %hhu",
+-		   &phy.type, &phy.bw, &phy.nss, &phy.mcs, &gi,
++	if (sscanf(buf, "%hhu %u %hhu %hhu %hhu %hhu %hhu %hhu",
++		   &phy.type, &bw, &phy.nss, &phy.mcs, &gi,
+ 		   &phy.ldpc, &phy.stbc, &he_ltf) != 8) {
+ 		dev_warn(dev->mt76.dev,
+ 			 "format: Mode BW NSS MCS (HE)GI LDPC STBC HE_LTF\n");
+@@ -1455,6 +1456,10 @@ static ssize_t mt7915_sta_fixed_rate_set
+ 		goto out;
+ 	}
+ 
++	if (bw > CMD_CBW_160MHZ)
++		return -EINVAL;
++	phy.bw = bw;
++
+ 	phy.ldpc = (phy.bw || phy.ldpc) * GENMASK(2, 0);
+ 	for (i = 0; i <= phy.bw; i++) {
+ 		phy.sgi |= gi << (i << sta->deflink.he_cap.has_he);

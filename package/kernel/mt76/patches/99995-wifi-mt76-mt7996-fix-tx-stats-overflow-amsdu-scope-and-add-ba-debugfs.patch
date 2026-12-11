@@ -18,8 +18,7 @@ benchmarking and add read-only station BA session inspection:
    device-wide A-MSDU pack distribution once in tx_stats, harden
    mt7996_get_et_stats() so MLD vifs without a deflink PHY resolve an
    active link PHY, match stations by owning VIF across active links,
-   and still export device-wide A-MSDU slots safely, and bound phy.bw
-   in mt7915 fixed_rate debugfs to prevent u8 loop wraparound.
+   and still export device-wide A-MSDU slots safely.
 4. Store the owning mt7996_dev pointer in struct mt7996_sta on station
    creation, use it in both fixed_rate and a new read-only per-station
    debugfs "ba_status" entry (avoiding racy channel-context lookups),
@@ -77,16 +76,6 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  		else
  			seq_puts(file, "\n");
  	}
-@@ -1455,6 +1457,9 @@ static ssize_t mt7915_sta_fixed_rate_set
- 		goto out;
- 	}
- 
-+	if (phy.bw > 3)
-+		return -EINVAL;
-+
- 	phy.ldpc = (phy.bw || phy.ldpc) * GENMASK(2, 0);
- 	for (i = 0; i <= phy.bw; i++) {
- 		phy.sgi |= gi << (i << sta->deflink.he_cap.has_he);
 --- a/mt792x_debugfs.c
 +++ b/mt792x_debugfs.c
 @@ -1,6 +1,7 @@
