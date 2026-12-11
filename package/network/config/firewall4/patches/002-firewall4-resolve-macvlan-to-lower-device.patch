@@ -1,0 +1,51 @@
+From: Codex <codex@local>
+Subject: [PATCH] firewall4: resolve stacked devices for flow offload
+
+Walk lower_* links for macvlan and other stacked virtual interfaces when
+resolving flowtable devices. Keep DSA and WLAN devices as leaves, and retain
+the original leaf fallback for devices without lower links.
+
+---
+--- a/root/usr/share/ucode/fw4.uc
++++ b/root/usr/share/ucode/fw4.uc
+@@ -3,24 +3,29 @@
+ 	let devs = [];
+ 
+ 	if (dir) {
+-		let devtype = devstatus[devname]?.devtype ??
+-			match(fs.readfile(`/sys/class/net/${devname}/uevent`), /DEVTYPE=([^\n]+)/)?.[1];
++		let devinfo = devstatus?.[devname];
++		let devtype = match(fs.readfile(`/sys/class/net/${devname}/uevent`),
++				    /DEVTYPE=([^\n]+)/)?.[1] ?? devinfo?.devtype;
++		let recurse = devtype == 'vlan' || devtype == 'bridge';
+ 
+-		switch (devtype) {
+-		case 'vlan':
+-		case 'bridge':
++		if (!recurse && devtype != 'dsa' && devtype != 'wlan' &&
++		    (devinfo?.type == 'macvlan' ||
++		     !fs.access(`/sys/class/net/${devname}/device`)))
++			recurse = true;
++
++		if (recurse) {
+ 			let e;
+ 
+ 			while ((e = dir.read()) != null)
+ 				if (index(e, "lower_") === 0)
+-					push(devs, ...resolve_lower_devices(devstatus, substr(e, 6), use_prefix));
++					push(devs, ...resolve_lower_devices(devstatus,
++									 substr(e, 6), use_prefix));
+ 
+-			break;
+-
+-		default:
++			if (!length(devs) && devtype != 'bridge')
++				push(devs, ...resolve_offload_port(devname, use_prefix));
++		}
++		else {
+ 			push(devs, ...resolve_offload_port(devname, use_prefix));
+-
+-			break;
+ 		}
+ 
+ 		dir.close();
