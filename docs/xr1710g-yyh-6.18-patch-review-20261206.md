@@ -64,6 +64,22 @@
 
 工作区保留的用户原有 `.workbuddy`、release notes 和其它未跟踪文件未纳入本次改动。
 
+## 2026-12-07 XR1710G AP 固件 r19 历史验证
+
+记录来自 PR #1 的 `8a57733f76` 和 `d544834a60`。编译机 `30.6` 使用隔离的 `CONFIG_BUILD_SUFFIX=codex-20261206` 和独立输出目录，清理并重新应用了当时的 mt76 补丁栈，完成 mt76、mt76-connac 和 mt7996e 的模块编译与打包。旧版 WDMA RCU 补丁来自 `8d4f9f27b4f`，其 SHA-256 为 `ec44ca72c5bd5dfedaa884de3f73c39905950af8eb60d01db918882ff156b637`。
+
+驱动包先以 `PKG_RELEASE=19` 参数单独构建。随后将测试树 Makefile 的 mt76 包版本从 r18 改为 r19，并完成 XR1710G AP profile 整机编译。记录显示，约 20 MiB 的 FIT 经 `mkimage -l` 核对包含 Linux 6.18.60、`gemtek_xr1710g` FDT 与 rootfs，默认配置为 `config-1`，三个 FIT 节点均列出 CRC32 和 SHA-1。镜像文件名为 `immortalwrt-naoki66-20261206-8da3bf58-ap-airoha-an7581-gemtek_xr1710g-squashfs-sysupgrade.itb`，SHA-256 为 `fcf88d623657edf0d349a0a53c2bbff4cb4854d124b9db6c848feb8cd67b9043`。同名镜像也出现在前文的 ABI 验证记录中，须按 SHA-256 区分两次产物。
+
+镜像 manifest 确认下列三个包均为 r19。校验值来自历史构建记录。
+
+| APK | 单独构建的 SHA-256 | 整机重打包后的 SHA-256 |
+| --- | --- | --- |
+| `kmod-mt76-connac` | `c77503de8db4e7d24c71999190d10ba492a412bf79f0d89256b150960f4e1b2d` | `bc9fd108f15137243ffa4cbb0f63db98882d6be710e45e7efd60596995794733` |
+| `kmod-mt76-core` | `9077d360024fff7eaec42332720d7d2d80adf5cfaefbeb64bb2d8a3cb6c00c80` | `5431994f457787fcaafb7181a669403cc2dc427a9d32cf28f8cfbf9bd5e9dba6` |
+| `kmod-mt7996e` | `f3535c98ac454029bf062a9aab6e48fdc302084a0fe0f7dcb73560f76ce58292` | `922fa3c6ca3a2ce84d9cdc14fc6530b324a9c5876828c3b49bba75df43895241` |
+
+当时仍待核对镜像的完整源码状态和整机模块 ABI。目标设备的 SSH 主机密钥与已知记录不符，当时未刷入镜像，启动、无线和 NPU 行为均未验证。
+
 ## 2026-12-11 选择性吸收补充
 
 本次选取以 YYH 分支的 `48f059bb32` 为参考，基于本地固定的 mt76 源码 `0936617dc529ff9da0385221d3fa6de732231177` 逐项重基。
@@ -79,3 +95,5 @@
 后续检查了 YYH 分支的 `b5153fe809`。本地固定的 mt76 源码在 SCS 状态、WED 流量统计和 TX 优先级标志上与当前 backports 接口不匹配。`99996` 将 mt7996 改为使用本地的 SCS 状态数组、WED 最近活动时间及显式 TX 优先级标志。完整补丁栈通过了包构建，`kmod-mt7996e` 成功打包。
 
 在 WSL 上用 `1710.config` 完成了 XR1710G 整机编译，生成的 sysupgrade FIT 镜像通过 SHA-256 校验。WSL 的 Ruby 主机解析探测在内核网络查询中阻塞，本次仅在主机构建目录跳过该运行探测，并继续使用系统解析器。无线能力、计数器和转发行为仍需实机验证。
+
+后续 `main` 通过 `e3cb1aebb3` 纳入 EHT 160/320 MHz 波束成形修正，通过 `800415cab6` 纳入重基后的 WDMA RCU 补丁。基于 Linux 6.18.66 的 r20 构建完成了 `mt7996e.ko` 链接和 `kmod-mt7996e` 打包。MLO 切链和 full reset 仍待实机验证。
