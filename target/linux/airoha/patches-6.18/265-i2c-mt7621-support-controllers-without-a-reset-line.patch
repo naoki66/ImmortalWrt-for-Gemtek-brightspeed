@@ -1,0 +1,18 @@
+Subject: [PATCH] i2c: mt7621: support controllers without a reset line
+
+The AN7581 device tree does not describe a reset control for its I2C
+controllers. The driver can initialize the controller registers without
+one. Treat the reset as optional while continuing to report errors from
+an explicitly described reset control.
+
+--- a/drivers/i2c/busses/i2c-mt7621.c
++++ b/drivers/i2c/busses/i2c-mt7621.c
+@@ -91,7 +91,7 @@ static void mtk_i2c_reset(struct mtk_i2c *i2c)
+ 	u32 reg;
+ 	int ret;
+ 
+-	ret = device_reset(i2c->adap.dev.parent);
++	ret = device_reset_optional(i2c->adap.dev.parent);
+ 	if (ret)
+ 		dev_err(i2c->dev, "I2C reset failed!\n");
+ 
