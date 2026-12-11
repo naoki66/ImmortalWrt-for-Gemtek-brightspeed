@@ -861,6 +861,12 @@ export function generate(interface, data, config, vlans, stas, phy_features) {
 	config.start_disabled = data.ap_start_disabled;
 	iface_setup(config);
 
+	/* Keep FT roaming compatible with clients that fail with the extended SAE suite. */
+	if (config.ieee80211r) {
+		config.sae_ext_key = false;
+		config.gcmp256 = false;
+	}
+
 	config.sae_station_passwords = station_password_count(stas);
 	const link_config = { ...config };
 
