@@ -1,0 +1,321 @@
+Subject: [PATCH] net: airoha: include upper devices in FE MAC ranges
+
+The FE classifies received frames using one MAC prefix and one
+suffix range per LAN/WAN role. Extend the existing GDM range to
+cover matching Ethernet addresses on stacked devices such as DSA
+user ports, VLANs, bridges and macvlans.
+
+Keep the GDM prefix check and the PPE source MAC update on the
+existing set-MAC path. Walking the finalized netdevice topology under
+RTNL lets the range shrink after an upper is detached or changes its
+address. Refresh the old role as well when HTB moves a GDM device.
+
+Based on https://github.com/naoki66/ImmortalWrt-for-Gemtek-brightspeed/pull/132
+---
+diff -u --label a/drivers/net/ethernet/airoha/ --label b/drivers/net/ethernet/airoha/ a/drivers/net/ethernet/airoha/ b/drivers/net/ethernet/airoha/
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -12,9 +12,11 @@
+ #include <linux/if_vlan.h>
+ #include <linux/pcs/pcs.h>
+ #include <linux/platform_device.h>
++#include <linux/rtnetlink.h>
+ #include <linux/slab.h>
+ #include <linux/tcp.h>
+ #include <linux/u64_stats_sync.h>
++#include <linux/unaligned.h>
+ #include <net/dst_metadata.h>
+ #include <net/ip6_checksum.h>
+ #include <net/page_pool/helpers.h>
+@@ -96,17 +98,52 @@
+ 	airoha_qdma_set_irqmask(irq_bank, index, mask, 0);
+ }
+ 
+-static int airoha_set_macaddr(struct airoha_gdm_dev *dev, const u8 *addr)
++struct airoha_fe_mac_range {
++	u32 prefix;
++	u32 min;
++	u32 max;
++};
++
++static void airoha_fe_mac_range_add(struct airoha_fe_mac_range *range,
++				   const u8 *addr)
+ {
+-	u8 ref_addr[ETH_ALEN] __aligned(2);
+-	struct airoha_eth *eth = dev->eth;
+-	u32 reg, val, lmin, lmax;
++	u32 suffix = get_unaligned_be24(addr + 3);
++
++	range->min = min(range->min, suffix);
++	range->max = max(range->max, suffix);
++}
++
++static int airoha_fe_mac_range_add_upper(struct net_device *dev,
++					 struct netdev_nested_priv *priv)
++{
++	struct airoha_fe_mac_range *range = priv->data;
++
++	/* The FE can represent only one prefix per LAN/WAN role. */
++	if (dev->reg_state == NETREG_REGISTERED && dev->addr_len == ETH_ALEN &&
++	    is_valid_ether_addr(dev->dev_addr) &&
++	    get_unaligned_be24(dev->dev_addr) == range->prefix)
++		airoha_fe_mac_range_add(range, dev->dev_addr);
++
++	return 0;
++}
++
++static int airoha_update_fe_mac_range(struct airoha_eth *eth, bool lan,
++				      struct airoha_gdm_dev *changed,
++				      const u8 *addr)
++{
++	struct airoha_fe_mac_range range = { .min = U32_MAX };
++	struct netdev_nested_priv priv = { .data = &range };
++	u32 reg = lan ? REG_FE_LAN_MAC_H : REG_FE_WAN_MAC_H;
+ 	int i;
+ 
+-	eth_zero_addr(ref_addr);
+-	lmin = (addr[3] << 16) | (addr[4] << 8) | addr[5];
+-	lmax = lmin;
++	ASSERT_RTNL();
+ 
++	if (changed) {
++		range.prefix = get_unaligned_be24(addr);
++		airoha_fe_mac_range_add(&range, addr);
++	}
++
++	/* Select the prefix from the GDM devices before considering uppers. */
+ 	for (i = 0; i < ARRAY_SIZE(eth->ports); i++) {
+ 		struct airoha_gdm_port *port = eth->ports[i];
+ 		int j;
+@@ -119,55 +156,140 @@
+ 			struct net_device *netdev;
+ 
+ 			iter_dev = port->devs[j];
+-			if (!iter_dev || iter_dev == dev)
+-				continue;
+-
+-			if (airoha_is_lan_gdm_dev(iter_dev) !=
+-			    airoha_is_lan_gdm_dev(dev))
++			if (!iter_dev || iter_dev == changed ||
++			    airoha_is_lan_gdm_dev(iter_dev) != lan)
+ 				continue;
+ 
+ 			netdev = netdev_from_priv(iter_dev);
+ 			if (netdev->reg_state != NETREG_REGISTERED)
+ 				continue;
+ 
+-			ether_addr_copy(ref_addr, netdev->dev_addr);
+-			val = (netdev->dev_addr[3] << 16) |
+-			      (netdev->dev_addr[4] << 8) | netdev->dev_addr[5];
+-			if (val < lmin)
+-				lmin = val;
+-			if (val > lmax)
+-				lmax = val;
++			if (range.min == U32_MAX)
++				range.prefix = get_unaligned_be24(netdev->dev_addr);
++			if (get_unaligned_be24(netdev->dev_addr) != range.prefix) {
++				if (!changed)
++					continue;
++
++				netdev_warn(netdev_from_priv(changed),
++					    "FE MAC prefix must match %s (%pM)\n",
++					    netdev->name, netdev->dev_addr);
++				return -EINVAL;
++			}
++
++			airoha_fe_mac_range_add(&range, netdev->dev_addr);
+ 		}
+ 	}
+ 
+-	if (!is_zero_ether_addr(ref_addr) && memcmp(ref_addr, addr, 3)) {
+-		/* According to the HW design, hw mac address MSBs must be
+-		 * the same for each net_device with the same LAN/WAN
+-		 * configuration.
+-		 */
+-		struct net_device *netdev = netdev_from_priv(dev);
++	if (range.min == U32_MAX) {
++		/* No GDM device in this role. Clear the previous unicast match. */
++		range.min = 0;
++	} else {
++		rcu_read_lock();
++		for (i = 0; i < ARRAY_SIZE(eth->ports); i++) {
++			struct airoha_gdm_port *port = eth->ports[i];
++			int j;
++
++			if (!port)
++				continue;
+ 
+-		dev_warn(eth->dev,
+-			 "%s: wrong mac addr, MSBs must be %02x:%02x:%02x\n",
+-			 netdev->name, ref_addr[0], ref_addr[1],
+-			 ref_addr[2]);
+-		dev_warn(eth->dev, "FE hw forwarding won't work properly\n");
++			for (j = 0; j < ARRAY_SIZE(port->devs); j++) {
++				struct airoha_gdm_dev *dev = port->devs[j];
++				struct net_device *netdev;
+ 
+-		return -EINVAL;
++				if (!dev || airoha_is_lan_gdm_dev(dev) != lan)
++					continue;
++
++				netdev = netdev_from_priv(dev);
++				if (netdev->reg_state == NETREG_REGISTERED)
++					netdev_walk_all_upper_dev_rcu(netdev,
++							airoha_fe_mac_range_add_upper,
++							&priv);
++			}
++		}
++		rcu_read_unlock();
+ 	}
+ 
+-	reg = airoha_is_lan_gdm_dev(dev) ? REG_FE_LAN_MAC_H : REG_FE_WAN_MAC_H;
+-	val = (addr[0] << 16) | (addr[1] << 8) | addr[2];
+-	airoha_fe_wr(eth, reg, val);
++	if (airoha_fe_rr(eth, reg) != range.prefix)
++		airoha_fe_wr(eth, reg, range.prefix);
++	if (airoha_fe_rr(eth, REG_FE_MAC_LMIN(reg)) != range.min)
++		airoha_fe_wr(eth, REG_FE_MAC_LMIN(reg), range.min);
++	if (airoha_fe_rr(eth, REG_FE_MAC_LMAX(reg)) != range.max)
++		airoha_fe_wr(eth, REG_FE_MAC_LMAX(reg), range.max);
++
++	return 0;
++}
++
++static int airoha_set_macaddr(struct airoha_gdm_dev *dev, const u8 *addr)
++{
++	int err;
+ 
+-	airoha_fe_wr(eth, REG_FE_MAC_LMIN(reg), lmin);
+-	airoha_fe_wr(eth, REG_FE_MAC_LMAX(reg), lmax);
++	err = airoha_update_fe_mac_range(dev->eth, airoha_is_lan_gdm_dev(dev),
++					 dev, addr);
++	if (err)
++		return err;
+ 
+ 	airoha_ppe_init_upd_mem(dev, addr);
+ 
+ 	return 0;
+ }
+ 
++static void airoha_fe_mac_range_work(struct work_struct *work)
++{
++	struct airoha_eth *eth = container_of(work, struct airoha_eth,
++					      fe_mac_work);
++
++	rtnl_lock();
++	airoha_update_fe_mac_range(eth, true, NULL, NULL);
++	airoha_update_fe_mac_range(eth, false, NULL, NULL);
++	rtnl_unlock();
++}
++
++static int airoha_fe_mac_has_gdm(struct net_device *dev,
++				struct netdev_nested_priv *priv)
++{
++	struct airoha_gdm_dev *gdm;
++
++	if (dev->netdev_ops != &airoha_netdev_ops)
++		return 0;
++
++	gdm = netdev_priv(dev);
++
++	return gdm->eth == priv->data;
++}
++
++static int airoha_fe_mac_netdev_event(struct notifier_block *nb,
++				      unsigned long event, void *ptr)
++{
++	struct airoha_eth *eth = container_of(nb, struct airoha_eth,
++					      fe_mac_nb);
++	struct net_device *dev = netdev_notifier_info_to_dev(ptr);
++	struct netdev_nested_priv priv = { .data = eth };
++	bool related;
++
++	switch (event) {
++	case NETDEV_REGISTER:
++	case NETDEV_UNREGISTER:
++	case NETDEV_UP:
++	case NETDEV_CHANGEADDR:
++	case NETDEV_CHANGEUPPER:
++		break;
++	default:
++		return NOTIFY_DONE;
++	}
++
++	rcu_read_lock();
++	related = airoha_fe_mac_has_gdm(dev, &priv) ||
++		  netdev_walk_all_lower_dev_rcu(dev, airoha_fe_mac_has_gdm,
++						&priv);
++	rcu_read_unlock();
++
++	/* Wait for RTNL so the range reflects the completed topology change. */
++	if (related)
++		schedule_work(&eth->fe_mac_work);
++
++	return NOTIFY_DONE;
++}
++
+ static void airoha_set_gdm_port_fwd_cfg(struct airoha_eth *eth, u32 addr,
+ 					u32 val)
+ {
+@@ -4260,6 +4382,7 @@
+ 	airoha_dev_set_xmit_frame_size(netdev);
+ 
+ 	airoha_set_macaddr(dev, netdev->dev_addr);
++	airoha_update_fe_mac_range(dev->eth, false, NULL, NULL);
+ 
+ 	if (netif_running(netdev))
+ 		airoha_set_gdm_port_fwd_cfg(dev->eth,
+@@ -4308,6 +4431,7 @@
+ 	if (err)
+ 		goto error_disable_loopback;
+ 
++	airoha_update_fe_mac_range(eth, true, NULL, NULL);
+ 	airoha_dev_set_xmit_frame_size(netdev);
+ 	if (netif_running(netdev)) {
+ 		u32 pse_port;
+@@ -5228,6 +5352,15 @@
+ 	if (err)
+ 		goto error_napi_stop;
+ 
++	INIT_WORK(&eth->fe_mac_work, airoha_fe_mac_range_work);
++	eth->fe_mac_nb.notifier_call = airoha_fe_mac_netdev_event;
++	err = register_netdevice_notifier(&eth->fe_mac_nb);
++	if (err) {
++		cancel_work_sync(&eth->fe_mac_work);
++		goto error_napi_stop;
++	}
++	schedule_work(&eth->fe_mac_work);
++
+ 	airoha_eth_dbgfs_dir = debugfs_create_dir("airoha_eth", NULL);
+ 	debugfs_create_file("qdma", 0444, airoha_eth_dbgfs_dir, eth,
+ 			    &airoha_qdma_debugfs_fops);
+@@ -5278,6 +5411,9 @@
+ 	struct airoha_eth *eth = platform_get_drvdata(pdev);
+ 	int i;
+ 
++	unregister_netdevice_notifier(&eth->fe_mac_nb);
++	cancel_work_sync(&eth->fe_mac_work);
++
+ 	WRITE_ONCE(airoha_pon_eth, NULL);
+ 
+ 	debugfs_remove_recursive(airoha_eth_dbgfs_dir);
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -15,6 +15,7 @@
+ #include <linux/netdevice.h>
+ #include <linux/reset.h>
+ #include <linux/soc/airoha/airoha_offload.h>
++#include <linux/workqueue.h>
+ #include <net/dsa.h>
+ 
+ #define AIROHA_MAX_NUM_GDM_PORTS	4
+@@ -813,6 +814,9 @@
+ 	struct airoha_qdma qdma[AIROHA_MAX_NUM_QDMA];
+ 	struct airoha_gdm_port *ports[AIROHA_MAX_NUM_GDM_PORTS];
+ 
++	struct notifier_block fe_mac_nb;
++	struct work_struct fe_mac_work;
++
+ 	/* Optional legacy xPON register/IRQ compatibility view. */
+ 	void __iomem *pon_switch_regs;
+ 	int fe_irq;
