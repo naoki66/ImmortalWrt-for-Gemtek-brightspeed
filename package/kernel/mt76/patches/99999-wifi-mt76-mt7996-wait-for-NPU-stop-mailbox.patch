@@ -1,0 +1,69 @@
+Subject: [PATCH] wifi: mt76: wait for the original NPU stop response
+
+Use the sleepable mailbox transport and one deadline for the entire stop
+handshake. Stop immediately if the firmware response is still outstanding.
+
+--- a/mt7996/npu.c
++++ b/mt7996/npu.c
+@@ -600,9 +600,10 @@
+ 
+ int __mt7996_npu_hw_stop(struct mt7996_dev *dev)
+ {
++	unsigned long deadline = jiffies + msecs_to_jiffies(1000);
+ 	struct airoha_npu *npu;
+-	int i, err = 0;
+-	u32 info;
++	u32 zero = 0, info;
++	int err;
+ 
+ 	lockdep_assert_held(&dev->mt76.mutex);
+ 
+@@ -610,29 +611,26 @@
+ 	if (!npu)
+ 		return 0;
+ 
+-	err = mt76_npu_send_msg(npu, 4, WLAN_FUNC_SET_WAIT_INODE_TXRX_REG_ADDR,
+-				0, GFP_KERNEL);
+-	if (err)
+-		return err;
+-
+-	for (i = 0; i < 10; i++) {
+-		err = mt76_npu_get_msg(npu, 3, WLAN_FUNC_GET_WAIT_NPU_INFO,
+-				       &info, GFP_KERNEL);
+-		if (!err && !info)
+-			break;
+-
+-		err = -ETIMEDOUT;
++	err = airoha_npu_wlan_send_msg_wait(npu, 4,
++					   WLAN_FUNC_SET_WAIT_INODE_TXRX_REG_ADDR,
++					   &zero, sizeof(zero), deadline);
++	if (err)
++		return err;
++
++	do {
++		err = airoha_npu_wlan_get_msg_wait(npu, 3, WLAN_FUNC_GET_WAIT_NPU_INFO,
++						  &info, sizeof(info), deadline);
++		if (err)
++			return err;
++		if (!info)
++			return airoha_npu_wlan_send_msg_wait(npu, 6,
++							    WLAN_FUNC_SET_WAIT_INODE_TXRX_REG_ADDR,
++							    &zero, sizeof(zero), deadline);
+ 		usleep_range(10000, 15000);
+-	}
+-
+-	if (!err)
+-		err = mt76_npu_send_msg(npu, 6,
+-					WLAN_FUNC_SET_WAIT_INODE_TXRX_REG_ADDR,
+-					0, GFP_KERNEL);
+-	else
+-		dev_err(dev->mt76.dev, "npu stop failed\n");
+-
+-	return err;
++	} while (time_before(jiffies, deadline));
++
++	dev_err(dev->mt76.dev, "npu stop failed\n");
++	return -ETIMEDOUT;
+ }
+ 
+ int mt7996_npu_hw_stop(struct mt7996_dev *dev)

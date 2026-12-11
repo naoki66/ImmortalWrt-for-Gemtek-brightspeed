@@ -1,0 +1,486 @@
+Subject: [PATCH] net: airoha: serialize NPU mailbox completion and quarantine timeouts
+
+Publish command and DMA data before ringing the doorbell. Keep the DMA
+slot owned until the original DONE is observed, including across provider
+teardown. Allow sleepable WLAN stop commands to wait for their own reply.
+
+Inspired by Yanghan Ye's Airoha mailbox series in xr1710g-6.18-integration.
+
+diff --git a/drivers/net/ethernet/airoha/airoha_npu.c b/drivers/net/ethernet/airoha/airoha_npu.c
+index eeb7c0f..37d5a1f 100755
+--- a/drivers/net/ethernet/airoha/airoha_npu.c
++++ b/drivers/net/ethernet/airoha/airoha_npu.c
+@@ -5,10 +5,12 @@
+  */
+ 
+ #include <linux/debugfs.h>
++#include <linux/dma-direct.h>
+ #include <linux/devcoredump.h>
+ #include <linux/devm-helpers.h>
+ #include <linux/firmware.h>
+ #include <linux/platform_device.h>
++#include <linux/mutex.h>
+ #include <linux/of_net.h>
+ #include <linux/of_platform.h>
+ #include <linux/of_reserved_mem.h>
+@@ -171,64 +173,176 @@ struct wlan_mbox_data {
+ 	DECLARE_FLEX_ARRAY(u8, d);
+ };
+ 
+-static int __airoha_npu_send_msg(struct airoha_npu *npu, int func_id,
+-				 const void *data, int len, void *reply,
+-				 u16 reply_len)
+-{
+-	struct airoha_npu_core *core = &npu->cores[0]; /* FIXME: core */
+-	u32 val, offset = 0;
+-	int ret;
++struct airoha_npu_mailbox {
++	struct airoha_npu npu;
++	struct mutex wait_lock;
++	/* Protected by core 0's lock. */
++	bool busy;
++	bool waiting;
++	bool stopping;
++	struct dentry *debugfs;
++};
+ 
+-	if (len > AIROHA_NPU_MBOX_SIZE)
+-		return -EINVAL;
++static struct airoha_npu_mailbox *airoha_npu_mailbox(struct airoha_npu *npu)
++{
++	return container_of(npu, struct airoha_npu_mailbox, npu);
++}
+ 
+-	if (reply && reply_len > len)
+-		return -EINVAL;
++static int airoha_npu_mailbox_submit(struct airoha_npu *npu, int func_id,
++				   const void *data, int len)
++{
++	struct airoha_npu_mailbox *mbox = airoha_npu_mailbox(npu);
++	struct airoha_npu_core *core = &npu->cores[0];
++	u32 producer, status;
++	int ret;
+ 
+-	/*
+-	 * Mailbox payloads are bidirectional (CPU request, NPU response).
+-	 * On EN7581+MT7996, streaming DMA_BIDIRECTIONAL against the
+-	 * caller kzalloc() buffer can leave WLAN_FUNC_GET_WAIT_NPU_VERSION
+-	 * reading as 0.0 despite MBOX success. Reuse a probe-time coherent
+-	 * bounce buffer under the per-core lock (also used from PPE
+-	 * foe_commit under atomic context).
+-	 */
+-	spin_lock_bh(&core->lock);
++	lockdep_assert_held(&core->lock);
++	if (mbox->stopping)
++		return -ESHUTDOWN;
++	if (mbox->waiting)
++		return -EBUSY;
++	if (mbox->busy) {
++		ret = regmap_read(npu->regmap, REG_CR_MBQ0_CTRL(3), &status);
++		if (ret)
++			return ret;
++		if (!(status & MBOX_MSG_DONE))
++			return -EBUSY;
++		dma_rmb();
++		mbox->busy = false;
++	}
+ 
+ 	memcpy(core->buf, data, len);
++	dma_wmb();
++	ret = regmap_write(npu->regmap, REG_CR_MBQ0_CTRL(0), core->addr);
++	if (ret)
++		return ret;
++	ret = regmap_write(npu->regmap, REG_CR_MBQ0_CTRL(1), len);
++	if (ret)
++		return ret;
++	ret = regmap_read(npu->regmap, REG_CR_MBQ0_CTRL(2), &producer);
++	if (ret)
++		return ret;
++	status = FIELD_PREP(MBOX_MSG_FUNC_ID, func_id) | MBOX_MSG_WAIT_RSP;
++	ret = regmap_write(npu->regmap, REG_CR_MBQ0_CTRL(3), status);
++	if (ret)
++		return ret;
+ 
+-	regmap_write(npu->regmap, REG_CR_MBQ0_CTRL(0) + offset, core->addr);
+-	regmap_write(npu->regmap, REG_CR_MBQ0_CTRL(1) + offset, len);
+-	regmap_read(npu->regmap, REG_CR_MBQ0_CTRL(2) + offset, &val);
+-	regmap_write(npu->regmap, REG_CR_MBQ0_CTRL(2) + offset, val + 1);
+-	val = FIELD_PREP(MBOX_MSG_FUNC_ID, func_id) | MBOX_MSG_WAIT_RSP;
+-	regmap_write(npu->regmap, REG_CR_MBQ0_CTRL(3) + offset, val);
++	/* A failed doorbell write can still have reached the NPU. */
++	mbox->busy = true;
++	return regmap_write(npu->regmap, REG_CR_MBQ0_CTRL(2), producer + 1);
++}
+ 
+-	ret = regmap_read_poll_timeout_atomic(npu->regmap,
+-					      REG_CR_MBQ0_CTRL(3) + offset,
+-					      val, (val & MBOX_MSG_DONE),
+-					      100, AIROHA_NPU_MBOX_TIMEOUT_US);
+-	if (!ret && FIELD_GET(MBOX_MSG_STATUS, val) != NPU_MBOX_SUCCESS)
+-		ret = -EINVAL;
++static int airoha_npu_mailbox_complete(struct airoha_npu *npu, u32 status,
++				     void *reply, int len, u16 reply_len)
++{
++	struct airoha_npu_mailbox *mbox = airoha_npu_mailbox(npu);
+ 
+-	/* Copy the trailing reply_len bytes of the response. */
+-	if (!ret && reply)
+-		memcpy(reply, core->buf + len - reply_len, reply_len);
++	lockdep_assert_held(&npu->cores[0].lock);
++	dma_rmb();
++	mbox->busy = false;
++	if (FIELD_GET(MBOX_MSG_STATUS, status) != NPU_MBOX_SUCCESS)
++		return -EINVAL;
++	if (reply)
++		memcpy(reply, npu->cores[0].buf + len - reply_len, reply_len);
+ 
+-	spin_unlock_bh(&core->lock);
++	return 0;
++}
+ 
++static int airoha_npu_mailbox_result(struct airoha_npu *npu, int func_id, int ret)
++{
+ 	if (ret == -ETIMEDOUT) {
+ 		atomic64_inc(&npu->mbox_timeouts);
+-		dev_err_ratelimited(npu->dev,
+-				    "mailbox function %d timed out\n",
++		dev_err_ratelimited(npu->dev, "mailbox function %d timed out\n",
+ 				    func_id);
+-	} else if (ret) {
++	} else if (ret && ret != -EBUSY && ret != -ESHUTDOWN) {
+ 		atomic64_inc(&npu->mbox_errors);
+ 	}
+ 
+ 	return ret;
+ }
+ 
++static int __airoha_npu_send_msg(struct airoha_npu *npu, int func_id,
++				const void *data, int len, void *reply,
++				u16 reply_len)
++{
++	struct airoha_npu_core *core = &npu->cores[0];
++	u32 status;
++	int ret;
++
++	if ((size_t)len > AIROHA_NPU_MBOX_SIZE || reply_len > len)
++		return -EMSGSIZE;
++
++	spin_lock_bh(&core->lock);
++	ret = airoha_npu_mailbox_submit(npu, func_id, data, len);
++	if (!ret)
++		ret = regmap_read_poll_timeout_atomic(npu->regmap,
++						      REG_CR_MBQ0_CTRL(3),
++						      status, status & MBOX_MSG_DONE,
++						      100, AIROHA_NPU_MBOX_TIMEOUT_US);
++	if (!ret)
++		ret = airoha_npu_mailbox_complete(npu, status, reply, len, reply_len);
++	spin_unlock_bh(&core->lock);
++
++	return airoha_npu_mailbox_result(npu, func_id, ret);
++}
++
++static int airoha_npu_send_msg_wait(struct airoha_npu *npu, const void *data,
++				   int len, void *reply, u16 reply_len,
++				   unsigned long deadline)
++{
++	struct airoha_npu_mailbox *mbox = airoha_npu_mailbox(npu);
++	struct airoha_npu_core *core = &npu->cores[0];
++	u32 status;
++	int ret;
++
++	might_sleep();
++	while (!mutex_trylock(&mbox->wait_lock)) {
++		if (time_after_eq(jiffies, deadline))
++			return -ETIMEDOUT;
++		usleep_range(1000, 2000);
++	}
++
++	for (;;) {
++		if (time_after_eq(jiffies, deadline)) {
++			ret = -ETIMEDOUT;
++			goto unlock;
++		}
++		spin_lock_bh(&core->lock);
++		ret = airoha_npu_mailbox_submit(npu, NPU_FUNC_WIFI, data, len);
++		if (!ret)
++			mbox->waiting = true;
++		spin_unlock_bh(&core->lock);
++		if (ret != -EBUSY)
++			break;
++		usleep_range(1000, 2000);
++	}
++	if (ret)
++		goto unlock;
++
++	for (;;) {
++		usleep_range(1000, 2000);
++		spin_lock_bh(&core->lock);
++		ret = regmap_read(npu->regmap, REG_CR_MBQ0_CTRL(3), &status);
++		if (!ret && (status & MBOX_MSG_DONE)) {
++			ret = airoha_npu_mailbox_complete(npu, status, reply, len, reply_len);
++			break;
++		}
++		if (ret)
++			break;
++		if (time_after_eq(jiffies, deadline)) {
++			ret = -ETIMEDOUT;
++			break;
++		}
++		spin_unlock_bh(&core->lock);
++	}
++	/* On timeout or I/O error, retain busy until the original DONE. */
++	mbox->waiting = false;
++	spin_unlock_bh(&core->lock);
++unlock:
++	mutex_unlock(&mbox->wait_lock);
++	return airoha_npu_mailbox_result(npu, NPU_FUNC_WIFI, ret);
++}
++
+ static int airoha_npu_send_msg(struct airoha_npu *npu, int func_id,
+ 			       void *data, int len)
+ {
+@@ -545,6 +659,57 @@ static int airoha_npu_wlan_msg_get(struct airoha_npu *npu, int ifindex,
+ 	return err;
+ }
+ 
++static int airoha_npu_wlan_msg_wait(struct airoha_npu *npu, int ifindex,
++				   u32 type, u32 cmd, const void *data,
++				   void *reply, int data_len,
++				   unsigned long deadline)
++{
++	struct wlan_mbox_data *msg;
++	int len, ret;
++
++	if (ifindex < 0 || ifindex > 15 || data_len < 0 ||
++	    (data_len && !data && !reply))
++		return -EINVAL;
++	if (data_len > AIROHA_NPU_MBOX_SIZE - sizeof(*msg))
++		return -EMSGSIZE;
++
++	len = sizeof(*msg) + data_len;
++	msg = kzalloc(len, GFP_KERNEL);
++	if (!msg)
++		return -ENOMEM;
++
++	msg->ifindex = ifindex;
++	msg->func_type = type;
++	msg->func_id = cmd;
++	if (data)
++		memcpy(msg->d, data, data_len);
++
++	ret = airoha_npu_send_msg_wait(npu, msg, len, reply,
++				       reply ? data_len : 0, deadline);
++	kfree(msg);
++	return ret;
++}
++
++int airoha_npu_wlan_send_msg_wait(struct airoha_npu *npu, int ifindex,
++				enum airoha_npu_wlan_set_cmd cmd,
++				const void *data, int data_len,
++				unsigned long deadline)
++{
++	return airoha_npu_wlan_msg_wait(npu, ifindex, NPU_OP_SET, cmd, data,
++					NULL, data_len, deadline);
++}
++EXPORT_SYMBOL_GPL(airoha_npu_wlan_send_msg_wait);
++
++int airoha_npu_wlan_get_msg_wait(struct airoha_npu *npu, int ifindex,
++			       enum airoha_npu_wlan_get_cmd cmd,
++			       void *reply, int reply_len,
++			       unsigned long deadline)
++{
++	return airoha_npu_wlan_msg_wait(npu, ifindex, NPU_OP_GET, cmd, NULL,
++					reply, reply_len, deadline);
++}
++EXPORT_SYMBOL_GPL(airoha_npu_wlan_get_msg_wait);
++
+ static int
+ airoha_npu_wlan_set_reserved_memory(struct airoha_npu *npu,
+ 				    int ifindex, const char *name,
+@@ -807,11 +972,53 @@ static const struct file_operations airoha_npu_debugfs_fops = {
+ 	.release = single_release,
+ };
+ 
++static void airoha_npu_stop_mailbox(struct airoha_npu *npu)
++{
++	struct airoha_npu_mailbox *mbox = airoha_npu_mailbox(npu);
++
++	mutex_lock(&mbox->wait_lock);
++	spin_lock_bh(&npu->cores[0].lock);
++	mbox->stopping = true;
++	spin_unlock_bh(&npu->cores[0].lock);
++	mutex_unlock(&mbox->wait_lock);
++}
++
++static void airoha_npu_release_mailbox(void *data)
++{
++	struct airoha_npu *npu = data;
++	struct airoha_npu_mailbox *mbox = airoha_npu_mailbox(npu);
++	struct airoha_npu_core *core = &npu->cores[0];
++	u32 status;
++
++	airoha_npu_stop_mailbox(npu);
++	if (!core->buf)
++		return;
++	if (mbox->busy) {
++		if (regmap_read(npu->regmap, REG_CR_MBQ0_CTRL(3), &status) ||
++		    !(status & MBOX_MSG_DONE)) {
++			dev_err(npu->dev, "retaining unfinished mailbox DMA buffer\n");
++			return;
++		}
++		dma_rmb();
++	}
++	dma_free_coherent(npu->dev, AIROHA_NPU_MBOX_SIZE, core->buf, core->addr);
++}
++
++static void airoha_npu_remove(struct platform_device *pdev)
++{
++	struct airoha_npu *npu = platform_get_drvdata(pdev);
++
++	airoha_npu_stop_mailbox(npu);
++	debugfs_remove_recursive(airoha_npu_mailbox(npu)->debugfs);
++}
++
+ static int airoha_npu_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
++	struct airoha_npu_mailbox *mbox;
+ 	struct airoha_npu *npu;
+-	struct resource res;
++	struct resource res, dma_pool;
++	struct airoha_npu_core *core;
+ 	void __iomem *base;
+ 	int i, irq, err;
+ 	u32 val;
+@@ -820,9 +1027,11 @@ static int airoha_npu_probe(struct platform_device *pdev)
+ 	if (IS_ERR(base))
+ 		return PTR_ERR(base);
+ 
+-	npu = devm_kzalloc(dev, sizeof(*npu), GFP_KERNEL);
+-	if (!npu)
++	mbox = devm_kzalloc(dev, sizeof(*mbox), GFP_KERNEL);
++	if (!mbox)
+ 		return -ENOMEM;
++	mutex_init(&mbox->wait_lock);
++	npu = &mbox->npu;
+ 
+ 	npu->dev = dev;
+ 	npu->ops.ppe_init = airoha_npu_ppe_init;
+@@ -890,27 +1099,39 @@ static int airoha_npu_probe(struct platform_device *pdev)
+ 	if (err)
+ 		return err;
+ 
+-	if (of_property_match_string(dev->of_node, "memory-region-names",
+-				     "dma") >= 0) {
+-		err = of_reserved_mem_device_init_by_name(dev, dev->of_node,
+-							  "dma");
++	err = of_property_match_string(dev->of_node, "memory-region-names", "dma");
++	if (err >= 0) {
++		err = of_reserved_mem_region_to_resource(dev->of_node, err, &dma_pool);
+ 		if (err)
+ 			return err;
+-
+-		err = devm_add_action_or_reset(dev, airoha_npu_rmem_release,
+-					       dev);
++		err = of_reserved_mem_device_init_by_name(dev, dev->of_node, "dma");
++		if (err)
++			return err;
++		err = devm_add_action_or_reset(dev, airoha_npu_rmem_release, dev);
+ 		if (err)
+ 			return err;
++	} else {
++		return dev_err_probe(dev, err, "NPU requires a reserved DMA pool\n");
+ 	}
+ 
+-	for (i = 0; i < ARRAY_SIZE(npu->cores); i++) {
+-		struct airoha_npu_core *core = &npu->cores[i];
++	err = devm_add_action_or_reset(dev, airoha_npu_release_mailbox, npu);
++	if (err)
++		return err;
+ 
+-		core->buf = dmam_alloc_coherent(dev, AIROHA_NPU_MBOX_SIZE,
+-						&core->addr, GFP_KERNEL);
+-		if (!core->buf)
+-			return -ENOMEM;
+-	}
++	/* Mailbox transactions currently use core 0 only. */
++	core = &npu->cores[0];
++	core->buf = dma_alloc_coherent(dev, AIROHA_NPU_MBOX_SIZE,
++				      &core->addr, GFP_KERNEL);
++	if (!core->buf)
++		return -ENOMEM;
++
++	/* An unfinished DMA request keeps the first coherent pool slot. */
++	if (core->addr != phys_to_dma(dev, dma_pool.start))
++		return dev_err_probe(dev, -EBUSY, "NPU mailbox slot is unavailable\n");
++	if (core->addr > U32_MAX - (AIROHA_NPU_MBOX_SIZE - 1) ||
++	    (!of_device_is_compatible(dev->of_node, "airoha,an7583-npu") &&
++	     core->addr > 0xbfffffff - (AIROHA_NPU_MBOX_SIZE - 1)))
++		return -ERANGE;
+ 
+ 	err = airoha_npu_run_firmware(dev, base, &res);
+ 	if (err)
+@@ -940,9 +1161,9 @@ static int airoha_npu_probe(struct platform_device *pdev)
+ 			 (val >> 16) & 0xffff, val & 0xffff);
+ 	}
+ 
+-	debugfs_create_file("info", 0444,
+-			    debugfs_create_dir("airoha_npu", NULL),
+-			    npu, &airoha_npu_debugfs_fops);
++	mbox->debugfs = debugfs_create_dir("airoha_npu", NULL);
++	debugfs_create_file("info", 0444, mbox->debugfs, npu,
++			    &airoha_npu_debugfs_fops);
+ 
+ 	platform_set_drvdata(pdev, npu);
+ 
+@@ -951,6 +1172,7 @@ static int airoha_npu_probe(struct platform_device *pdev)
+ 
+ static struct platform_driver airoha_npu_driver = {
+ 	.probe = airoha_npu_probe,
++	.remove = airoha_npu_remove,
+ 	.driver = {
+ 		.name = "airoha-npu",
+ 		.of_match_table = of_airoha_npu_match,
+diff --git a/include/linux/soc/airoha/airoha_offload.h b/include/linux/soc/airoha/airoha_offload.h
+index 7873e43..b364c93 100755
+--- a/include/linux/soc/airoha/airoha_offload.h
++++ b/include/linux/soc/airoha/airoha_offload.h
+@@ -220,6 +220,15 @@ struct airoha_npu {
+ struct airoha_npu *airoha_npu_get(struct device *dev);
+ void airoha_npu_put(struct airoha_npu *npu);
+ 
++int airoha_npu_wlan_send_msg_wait(struct airoha_npu *npu, int ifindex,
++				enum airoha_npu_wlan_set_cmd cmd,
++				const void *data, int data_len,
++				unsigned long deadline);
++int airoha_npu_wlan_get_msg_wait(struct airoha_npu *npu, int ifindex,
++			       enum airoha_npu_wlan_get_cmd cmd,
++			       void *reply, int reply_len,
++			       unsigned long deadline);
++
+ static inline int airoha_npu_wlan_init_reserved_memory(struct airoha_npu *npu)
+ {
+ 	return npu->ops.wlan_init_reserved_memory(npu);
+@@ -276,6 +285,22 @@ static inline void airoha_npu_put(struct airoha_npu *npu)
+ {
+ }
+ 
++static inline int airoha_npu_wlan_send_msg_wait(struct airoha_npu *npu, int ifindex,
++				enum airoha_npu_wlan_set_cmd cmd,
++				const void *data, int data_len,
++				unsigned long deadline)
++{
++	return -EOPNOTSUPP;
++}
++
++static inline int airoha_npu_wlan_get_msg_wait(struct airoha_npu *npu, int ifindex,
++			       enum airoha_npu_wlan_get_cmd cmd,
++			       void *reply, int reply_len,
++			       unsigned long deadline)
++{
++	return -EOPNOTSUPP;
++}
++
+ static inline int airoha_npu_wlan_init_reserved_memory(struct airoha_npu *npu)
+ {
+ 	return -EOPNOTSUPP;
