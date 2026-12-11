@@ -462,8 +462,6 @@ table instead of formatting smac_id bits as raw MAC bytes.
  		*((__be32 *)h_dest) = cpu_to_be32(l2->dest_mac_hi);
  		*((__be16 *)&h_dest[4]) = cpu_to_be16(l2->dest_mac_lo);
 -		*((__be32 *)h_source) = cpu_to_be32(l2->src_mac_hi);
--
--		seq_printf(m, " eth=%pM->%pM etype=%04x data=%08x"
 +		if (type >= PPE_PKT_TYPE_IPV6_ROUTE_3T) {
 +			smac_id = FIELD_GET(AIROHA_FOE_MAC_SMAC_ID,
 +					    l2->src_mac_hi);
@@ -472,7 +470,8 @@ table instead of formatting smac_id bits as raw MAC bytes.
 +		} else {
 +			*((__be32 *)h_source) = cpu_to_be32(l2->src_mac_hi);
 +		}
-+
+ 
+-		seq_printf(m, " eth=%pM->%pM etype=%04x data=%08x"
 +		seq_printf(m, " eth=%pM->%pM", h_source, h_dest);
 +		if (smac_id >= 0)
 +			seq_printf(m, " smac=%d", smac_id);
@@ -498,12 +497,10 @@ table instead of formatting smac_id bits as raw MAC bytes.
  
  	for (i = 0; i < eth->soc->num_ppe; i++) {
  		u32 cport = airoha_fe_rr(
-@@ -251,6 +270,15 @@
- 			   airoha_fe_rr(eth, REG_PPE_TB_CFG(i)));
- 		seq_printf(m, "ppe%u_gdm2_default_cpu_port: %u\n", i,
+@@ -253,6 +272,15 @@
  			   (u32)FIELD_GET(DFT_CPORT_MASK(AIROHA_GDM2_IDX), cport));
-+	}
-+
+ 	}
+ 
 +	for (i = 0; i < AIROHA_PPE_SMAC_MAX; i++) {
 +		u8 addr[ETH_ALEN];
 +		u32 refcnt = 0;
@@ -511,6 +508,8 @@ table instead of formatting smac_id bits as raw MAC bytes.
 +		if (airoha_ppe_smac_read(ppe, i, addr, &refcnt))
 +			seq_printf(m, "smac[%u]: %pM ref=%u\n", i, addr,
 +				   refcnt);
- 	}
- 
++	}
++
  	return 0;
+ }
+ DEFINE_SHOW_ATTRIBUTE(airoha_ppe_debugfs_config);
