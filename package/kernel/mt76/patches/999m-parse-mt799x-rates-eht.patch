@@ -1,0 +1,102 @@
+From fe43bd9a9d9f506742e6e30f48e7f4ac6865c879 Mon Sep 17 00:00:00 2001
+From: Codex <codex@openai.com>
+Subject: [PATCH] wifi: mt76: parse MT799x EHT rate power tables safely
+
+Validate complete EHT groups before applying them, include their caps in
+the channel power calculation, and leave MT799x path parsing to its private
+SKU ABI.
+
+Adapted from YYH2913/mt76 commit 0b717c591b6138163bbdbec0a47296a6d709a45e.
+
+diff --git a/eeprom.c b/eeprom.c
+--- a/eeprom.c
++++ b/eeprom.c
+@@ -483,6 +483,44 @@
+ 	}
+ }
+ 
++static bool
++mt76_apply_eht_power_limits(struct mt76_power_limits *dest,
++			   const s8 *data, size_t len, s8 target_power,
++			   s8 txs_delta)
++{
++	const size_t groups = ARRAY_SIZE(dest->eht);
++	const size_t rates = ARRAY_SIZE(dest->eht[0]);
++	const size_t stride = rates + 1;
++	size_t group = 0, offset, rate;
++
++	if (!len || len % stride)
++		return false;
++
++	/* Validate the complete table before modifying any rate limit. */
++	for (offset = 0; offset < len; offset += stride) {
++		int repeat = data[offset];
++
++		if (repeat <= 0 || (size_t)repeat > groups - group)
++			return false;
++		group += repeat;
++	}
++	if (group != groups)
++		return false;
++
++	group = 0;
++	for (offset = 0; offset < len; offset += stride) {
++		size_t end = group + data[offset];
++
++		for (; group < end; group++)
++			for (rate = 0; rate < rates; rate++)
++				dest->eht[group][rate] = clamp_t(int,
++					data[offset + 1 + rate] + txs_delta,
++					S8_MIN, target_power);
++	}
++
++	return true;
++}
++
+ s8 mt76_get_rate_power_limits(struct mt76_phy *phy,
+ 			      struct ieee80211_channel *chan,
+ 			      struct mt76_power_limits *dest,
+@@ -496,6 +534,7 @@
+ 	size_t len;
+ 	s8 max_power = -127;
+ 	s8 txs_delta;
++	bool has_eht_limits = false;
+ 	int n_chains = hweight16(phy->chainmask);
+ 
+ 	memset(dest, target_power, sizeof(*dest) - sizeof(dest->path));
+@@ -554,6 +593,26 @@
+ 				     ARRAY_SIZE(dest->ru), val, len, target_power,
+ 				     txs_delta, &max_power, n_chains, MT76_SKU_RATE);
+ 
++	if (is_mt799x(dev)) {
++		val = mt76_get_of_array_s8(np, "rates-eht", &len,
++					   ARRAY_SIZE(dest->eht[0]) + 1);
++		if (val)
++			has_eht_limits = mt76_apply_eht_power_limits(dest, val, len,
++								    target_power,
++								    txs_delta);
++		if (has_eht_limits)
++			mt76_apply_multi_array_limit(dev, dest->eht[0],
++						     ARRAY_SIZE(dest->eht[0]),
++						     ARRAY_SIZE(dest->eht), val, len,
++						     target_power, txs_delta,
++						     &max_power, n_chains,
++						     MT76_SKU_RATE);
++
++		/* MT799x uses a private path-SKU layout. */
++		of_node_put(np);
++		return max_power == -127 ? target_power : max_power;
++	}
++
+ 	val = mt76_get_of_array_s8(np, "paths-cck", &len, ARRAY_SIZE(dest->path.cck));
+ 	mt76_apply_array_limit(dev, dest->path.cck, ARRAY_SIZE(dest->path.cck), val,
+ 			       target_power, txs_delta, &max_power, n_chains, MT76_SKU_BACKOFF);
+@@ -579,7 +638,7 @@
+ 
+ 	of_node_put(np);
+ 
+-	return max_power;
++	return max_power == -127 ? target_power : max_power;
+ }
+ EXPORT_SYMBOL_GPL(mt76_get_rate_power_limits);
+ 

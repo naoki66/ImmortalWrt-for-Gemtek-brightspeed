@@ -1,0 +1,503 @@
+From 53235af3886b9285758ed4b44f3d41e09446ec17 Mon Sep 17 00:00:00 2001
+From: Codex <codex@openai.com>
+Subject: [PATCH] wifi: mt76: mt7996: add validated per-path SKU tables
+
+Port the MT7996 private 494-byte path SKU ABI and enable it only when
+every channel has a complete, valid path-limit table. Commit TX power
+state only after all required firmware table uploads succeed.
+
+Adapted from YYH2913/mt76 commit 0b717c591b6138163bbdbec0a47296a6d709a45e.
+
+diff --git a/mt7996/init.c b/mt7996/init.c
+--- a/mt7996/init.c
++++ b/mt7996/init.c
+@@ -501,6 +501,7 @@
+ 		struct ieee80211_channel *chan = &sband->channels[i];
+ 		int target_power = mt7996_eeprom_get_target_power(dev, chan);
+ 
++		phy->sku_path_en &= mt7996_has_power_path_limits(phy->mt76, chan);
+ 		target_power += pwr_delta;
+ 		target_power = mt76_get_rate_power_limits(phy->mt76, chan,
+ 							  &limits,
+@@ -511,6 +512,7 @@
+ 					target_power);
+ 		chan->orig_mpwr = target_power;
+ 	}
++
+ }
+ 
+ void mt7996_init_txpower(struct mt7996_phy *phy)
+@@ -518,6 +520,8 @@
+ 	if (!phy)
+ 		return;
+ 
++	phy->sku_path_en = true;
++
+ 	if (phy->mt76->cap.has_2ghz)
+ 		__mt7996_init_txpower(phy, &phy->mt76->sband_2g.sband);
+ 	if (phy->mt76->cap.has_5ghz)
+diff --git a/mt7996/main.c b/mt7996/main.c
+--- a/mt7996/main.c
++++ b/mt7996/main.c
+@@ -81,6 +81,12 @@
+ 	if (ret)
+ 		goto disable_radio;
+ 
++	ret = mt7996_mcu_set_tx_power_ctrl(phy,
++					   UNI_TXPOWER_BACKOFF_POWER_LIMIT_CTRL,
++					   phy->sku_path_en);
++	if (ret)
++		goto disable_radio;
++
+ 	set_bit(MT76_STATE_RUNNING, &phy->mt76->state);
+ 	mt7996_mac_set_coverage_class(phy);
+ 
+@@ -1246,6 +1252,27 @@
+ 
+ static int mt7996_config(struct ieee80211_hw *hw, int radio_idx, u32 changed)
+ {
++	struct mt7996_dev *dev = mt7996_hw_dev(hw);
++	struct mt7996_phy *phy;
++	int ret;
++
++	if (radio_idx < 0 || radio_idx >= MT7996_MAX_RADIOS)
++		return -EINVAL;
++
++	phy = dev->radio_phy[radio_idx];
++	if (!phy)
++		return 0;
++
++	if (changed & IEEE80211_CONF_CHANGE_CHANNEL) {
++		ret = mt76_update_channel(phy->mt76);
++		if (ret)
++			return ret;
++	}
++
++	if (changed & (IEEE80211_CONF_CHANGE_POWER |
++		       IEEE80211_CONF_CHANGE_CHANNEL))
++		return mt7996_mcu_set_txpower_sku(phy);
++
+ 	return 0;
+ }
+ 
+diff --git a/mt7996/mcu.c b/mt7996/mcu.c
+--- a/mt7996/mcu.c
++++ b/mt7996/mcu.c
+@@ -5,6 +5,7 @@
+ 
+ #include <linux/firmware.h>
+ #include <linux/fs.h>
++#include <linux/of.h>
+ #include "mt7996.h"
+ #include "mcu.h"
+ #include "mac.h"
+@@ -108,6 +109,248 @@
+ module_param(sr_scene_detect, bool, 0644);
+ MODULE_PARM_DESC(sr_scene_detect, "Enable firmware scene detection algorithm");
+ 
++#define MT7996_SKU_PATH_CCK_LEN		5
++#define MT7996_SKU_PATH_OFDM_LEN	5
++#define MT7996_SKU_PATH_OFDM_BF_LEN	4
++#define MT7996_SKU_PATH_RU_NUM		16
++#define MT7996_SKU_PATH_RU_LEN		15
++#define MT7996_SKU_PATH_RU_GROUPS	(MT7996_SKU_PATH_RU_NUM * 2)
++
++#define MT7996_SKU_RATE_CCK_OFDM_LEN	12
++#define MT7996_SKU_RATE_HT20_LEN	8
++#define MT7996_SKU_RATE_HT40_LEN	9
++#define MT7996_SKU_RATE_VHT_NUM		4
++#define MT7996_SKU_RATE_VHT_LEN		10
++#define MT7996_SKU_RATE_VHT_PAD_LEN	2
++#define MT7996_SKU_RATE_HE_LEN		84
++#define MT7996_SKU_RATE_EHT_LEN		256
++
++struct mt7996_power_path_limits {
++	s8 cck[MT7996_SKU_PATH_CCK_LEN];
++	s8 ofdm[MT7996_SKU_PATH_OFDM_LEN];
++	s8 ofdm_bf[MT7996_SKU_PATH_OFDM_BF_LEN];
++	s8 ru[MT7996_SKU_PATH_RU_NUM][MT7996_SKU_PATH_RU_LEN];
++	s8 ru_bf[MT7996_SKU_PATH_RU_NUM][MT7996_SKU_PATH_RU_LEN];
++};
++
++static const s8 *
++mt7996_of_get_array_s8(struct device_node *np, const char *name,
++		       size_t *len, size_t min_len)
++{
++	struct property *prop = of_find_property(np, name, NULL);
++
++	if (!prop || !prop->value || prop->length < min_len)
++		return NULL;
++
++	*len = prop->length;
++	return prop->value;
++}
++
++static s8 mt7996_get_txs_delta(struct device_node *np, u8 nss)
++{
++	const __be32 *val;
++	int len;
++
++	val = of_get_property(np, "txs-delta", &len);
++	if (!val || len < nss * sizeof(*val))
++		return 0;
++
++	return be32_to_cpu(val[nss - 1]);
++}
++
++static u8 mt7996_backoff_n_chains(u8 idx)
++{
++	/* 0:1T1ss, 1:2T1ss, ..., 14:5T5ss */
++	static const u8 connac3_table[] = {
++		1, 2, 3, 4, 5, 2, 3, 4, 5, 3, 4, 5, 4, 5, 5,
++	};
++
++	return idx < ARRAY_SIZE(connac3_table) ? connac3_table[idx] : 0;
++}
++
++static bool mt7996_valid_multi_path_limit(const s8 *data, size_t len,
++					  size_t groups, size_t stride)
++{
++	size_t offset = 0, group = 0;
++
++	while (offset < len) {
++		int repeat = data[offset];
++
++		if (len - offset < stride + 1 || repeat <= 0 ||
++		    (size_t)repeat > groups - group)
++			return false;
++
++		group += repeat;
++		offset += stride + 1;
++	}
++
++	return group == groups;
++}
++
++static struct device_node *
++mt7996_find_power_limit_channel(struct mt76_phy *mphy,
++				struct ieee80211_channel *chan)
++{
++	struct device_node *np, *band_np, *chan_np;
++	char name[16];
++	char band;
++
++	np = mt76_find_power_limits_node(mphy->dev);
++	if (!np)
++		return NULL;
++
++	switch (chan->band) {
++	case NL80211_BAND_2GHZ:
++		band = '2';
++		break;
++	case NL80211_BAND_5GHZ:
++		band = '5';
++		break;
++	case NL80211_BAND_6GHZ:
++		band = '6';
++		break;
++	default:
++		of_node_put(np);
++		return NULL;
++	}
++
++	snprintf(name, sizeof(name), "txpower-%cg", band);
++	band_np = of_get_child_by_name(np, name);
++	of_node_put(np);
++	if (!band_np)
++		return NULL;
++
++	chan_np = mt76_find_channel_node(band_np, chan);
++	of_node_put(band_np);
++
++	return chan_np;
++}
++
++bool mt7996_has_power_path_limits(struct mt76_phy *mphy,
++				  struct ieee80211_channel *chan)
++{
++	struct device_node *np;
++	const s8 *data;
++	size_t len;
++	bool valid;
++
++	if (!IS_ENABLED(CONFIG_OF))
++		return false;
++
++	np = mt7996_find_power_limit_channel(mphy, chan);
++	if (!np)
++		return false;
++
++	data = mt7996_of_get_array_s8(np, "paths-cck", &len,
++				      MT7996_SKU_PATH_CCK_LEN);
++	valid = data && len == MT7996_SKU_PATH_CCK_LEN;
++	data = mt7996_of_get_array_s8(np, "paths-ofdm", &len,
++				      MT7996_SKU_PATH_OFDM_LEN);
++	valid &= data && len == MT7996_SKU_PATH_OFDM_LEN;
++	data = mt7996_of_get_array_s8(np, "paths-ofdm-bf", &len,
++				      MT7996_SKU_PATH_OFDM_BF_LEN);
++	valid &= data && len == MT7996_SKU_PATH_OFDM_BF_LEN;
++	data = mt7996_of_get_array_s8(np, "paths-ru", &len,
++				      MT7996_SKU_PATH_RU_LEN + 1);
++	valid &= data && mt7996_valid_multi_path_limit(data, len,
++						       MT7996_SKU_PATH_RU_NUM,
++						       MT7996_SKU_PATH_RU_LEN);
++	data = mt7996_of_get_array_s8(np, "paths-ru-bf", &len,
++				      MT7996_SKU_PATH_RU_LEN + 1);
++	valid &= data && mt7996_valid_multi_path_limit(data, len,
++						       MT7996_SKU_PATH_RU_NUM,
++						       MT7996_SKU_PATH_RU_LEN);
++
++	of_node_put(np);
++	return valid;
++}
++
++static void mt7996_apply_path_limit(s8 *pwr, size_t pwr_len,
++				    const s8 *data, s8 target_power,
++				    s8 nss_delta, int n_chains, bool bf)
++{
++	int i;
++
++	for (i = 0; i < pwr_len; i++) {
++		u8 idx = i + bf;
++		s8 backoff_delta = mt76_tx_power_path_delta(
++			mt7996_backoff_n_chains(idx));
++		s8 delta = mt76_tx_power_path_delta(n_chains);
++
++		pwr[i] = min_t(s8, target_power + delta - backoff_delta,
++			       data[i] + nss_delta);
++	}
++}
++
++static void
++mt7996_apply_multi_path_limit(s8 *pwr, size_t pwr_len, size_t pwr_num,
++			      const s8 *data, size_t len, s8 target_power,
++			      s8 nss_delta, int n_chains, bool bf)
++{
++	size_t offset = 0, group = 0;
++
++	while (group < pwr_num && offset < len) {
++		size_t repeat = data[offset++];
++		size_t i;
++
++		for (i = 0; i < repeat; i++, group++)
++			mt7996_apply_path_limit(pwr + pwr_len * group, pwr_len,
++					       data + offset, target_power,
++					       nss_delta, n_chains, bf);
++
++		offset += pwr_len;
++	}
++}
++
++static bool
++mt7996_get_power_path_limits(struct mt76_phy *mphy,
++			     struct ieee80211_channel *chan,
++			     struct mt7996_power_path_limits *dest,
++			     s8 target_power)
++{
++	struct device_node *np;
++	const s8 *val;
++	size_t len;
++	s8 txs_delta;
++	int n_chains = hweight16(mphy->chainmask);
++
++	if (!mt7996_has_power_path_limits(mphy, chan))
++		return false;
++
++	np = mt7996_find_power_limit_channel(mphy, chan);
++	if (!np)
++		return false;
++
++	txs_delta = mt7996_get_txs_delta(np, n_chains);
++	val = mt7996_of_get_array_s8(np, "paths-cck", &len,
++				     MT7996_SKU_PATH_CCK_LEN);
++	mt7996_apply_path_limit(dest->cck, ARRAY_SIZE(dest->cck), val,
++				target_power, txs_delta, n_chains, false);
++	val = mt7996_of_get_array_s8(np, "paths-ofdm", &len,
++				     MT7996_SKU_PATH_OFDM_LEN);
++	mt7996_apply_path_limit(dest->ofdm, ARRAY_SIZE(dest->ofdm), val,
++				target_power, txs_delta, n_chains, false);
++	val = mt7996_of_get_array_s8(np, "paths-ofdm-bf", &len,
++				     MT7996_SKU_PATH_OFDM_BF_LEN);
++	mt7996_apply_path_limit(dest->ofdm_bf, ARRAY_SIZE(dest->ofdm_bf), val,
++				target_power, txs_delta, n_chains, true);
++	val = mt7996_of_get_array_s8(np, "paths-ru", &len,
++				     MT7996_SKU_PATH_RU_LEN + 1);
++	mt7996_apply_multi_path_limit(dest->ru[0],
++				      ARRAY_SIZE(dest->ru[0]),
++				      ARRAY_SIZE(dest->ru), val, len,
++				      target_power, txs_delta, n_chains, false);
++	val = mt7996_of_get_array_s8(np, "paths-ru-bf", &len,
++				     MT7996_SKU_PATH_RU_LEN + 1);
++	mt7996_apply_multi_path_limit(dest->ru_bf[0],
++				      ARRAY_SIZE(dest->ru_bf[0]),
++				      ARRAY_SIZE(dest->ru_bf), val, len,
++				      target_power, txs_delta, n_chains, false);
++
++	of_node_put(np);
++	return true;
++}
++
+ static u8
+ mt7996_mcu_get_sta_nss(u16 mcs_map)
+ {
+@@ -10885,6 +11128,7 @@
+ int mt7996_mcu_set_txpower_sku(struct mt7996_phy *phy)
+ {
+ #define TX_POWER_LIMIT_TABLE_RATE	0
++#define TX_POWER_LIMIT_TABLE_PATH	1
+ 	struct mt7996_dev *dev = phy->dev;
+ 	struct mt76_phy *mphy = phy->mt76;
+ 	struct tx_power_limit_table_ctrl {
+@@ -10902,58 +11146,112 @@
+ 		.power_limit_type = TX_POWER_LIMIT_TABLE_RATE,
+ 		.band_idx = phy->mt76->band_idx,
+ 	};
+-	struct mt76_power_limits la = {};
++	struct mt7996_power_path_limits *path = NULL;
++	struct mt76_power_limits *la;
+ 	struct sk_buff *skb;
+-	int i, ret, tx_power;
++	int i, ret, target_power, tx_power;
+ 
+ 	phy->txpower_sku_pending = true;
+ 	if (!mphy->chandef.chan)
+ 		return -EINVAL;
+ 
+-	tx_power = mphy->chandef.chan->max_power;
++	target_power = mphy->chandef.chan->max_power;
+ 	if (phy->txpower != INT_MIN)
+-		tx_power = min(tx_power, phy->txpower);
+-	tx_power = mt76_get_power_bound(mphy, tx_power);
++		target_power = min(target_power, phy->txpower);
++	target_power = mt76_get_power_bound(mphy, target_power);
++
++	la = kzalloc(sizeof(*la), GFP_KERNEL);
++	if (!la)
++		return -ENOMEM;
++
+ 	tx_power = mt76_get_rate_power_limits(mphy, mphy->chandef.chan,
+-					      &la, tx_power);
++					      la, target_power);
++
++	if (phy->sku_path_en) {
++		path = kzalloc(sizeof(*path), GFP_KERNEL);
++		if (!path) {
++			ret = -ENOMEM;
++			goto out;
++		}
++
++		if (!mt7996_get_power_path_limits(mphy, mphy->chandef.chan,
++						  path, target_power)) {
++			ret = -EINVAL;
++			goto out;
++		}
++	}
+ 
+ 	skb = mt76_mcu_msg_alloc(&dev->mt76, NULL,
+ 				 sizeof(req) + MT7996_SKU_PATH_NUM);
+-	if (!skb)
+-		return -ENOMEM;
++	if (!skb) {
++		ret = -ENOMEM;
++		goto out;
++	}
+ 
+ 	skb_put_data(skb, &req, sizeof(req));
+ 	/* cck and ofdm */
+-	skb_put_data(skb, &la.cck, sizeof(la.cck));
+-	skb_put_data(skb, &la.ofdm, sizeof(la.ofdm));
++	skb_put_data(skb, &la->cck, MT7996_SKU_RATE_CCK_OFDM_LEN);
+ 	/* ht20 */
+-	skb_put_data(skb, &la.mcs[0], 8);
++	skb_put_data(skb, &la->mcs[0], MT7996_SKU_RATE_HT20_LEN);
+ 	/* ht40 */
+-	skb_put_data(skb, &la.mcs[1], 9);
++	skb_put_data(skb, &la->mcs[1], MT7996_SKU_RATE_HT40_LEN);
+ 
+ 	/* vht */
+-	for (i = 0; i < 4; i++) {
+-		skb_put_data(skb, &la.mcs[i], sizeof(la.mcs[i]));
+-		skb_put_zero(skb, 2);  /* padding */
++	for (i = 0; i < MT7996_SKU_RATE_VHT_NUM; i++) {
++		skb_put_data(skb, &la->mcs[i], MT7996_SKU_RATE_VHT_LEN);
++		skb_put_zero(skb, MT7996_SKU_RATE_VHT_PAD_LEN);
+ 	}
+ 
+ 	/* he */
+-	skb_put_data(skb, &la.ru[0], sizeof(la.ru));
++	skb_put_data(skb, &la->ru[0], MT7996_SKU_RATE_HE_LEN);
+ 	/* eht */
+-	skb_put_data(skb, &la.eht[0], sizeof(la.eht));
++	skb_put_data(skb, &la->eht[0], MT7996_SKU_RATE_EHT_LEN);
+ 
+ 	/* padding */
+ 	skb_put_zero(skb, MT7996_SKU_PATH_NUM - MT7996_SKU_RATE_NUM);
+ 
+ 	ret = mt76_mcu_skb_send_msg(&dev->mt76, skb,
+-				  MCU_WM_UNI_CMD(TXPOWER), true);
++				    MCU_WM_UNI_CMD(TXPOWER), true);
+ 	if (ret)
+-		return ret;
++		goto out;
++	if (!phy->sku_path_en)
++		goto success;
++
++	skb = mt76_mcu_msg_alloc(&dev->mt76, NULL,
++				 sizeof(req) + MT7996_SKU_PATH_NUM);
++	if (!skb) {
++		ret = -ENOMEM;
++		goto out;
++	}
++
++	req.power_limit_type = TX_POWER_LIMIT_TABLE_PATH;
++	skb_put_data(skb, &req, sizeof(req));
++	skb_put_data(skb, &path->cck, MT7996_SKU_PATH_CCK_LEN);
++	skb_put_data(skb, &path->ofdm, MT7996_SKU_PATH_OFDM_LEN);
++	skb_put_data(skb, &path->ofdm_bf, MT7996_SKU_PATH_OFDM_BF_LEN);
++
++	for (i = 0; i < MT7996_SKU_PATH_RU_GROUPS; i++) {
++		bool bf = i % 2;
++		u8 idx = i / 2;
++		s8 *buf = bf ? path->ru_bf[idx] : path->ru[idx];
++
++		skb_put_data(skb, buf, MT7996_SKU_PATH_RU_LEN);
++	}
++
++	ret = mt76_mcu_skb_send_msg(&dev->mt76, skb,
++				    MCU_WM_UNI_CMD(TXPOWER), true);
++	if (ret)
++		goto out;
+ 
++success:
+ 	mphy->txpower_cur = tx_power;
+ 	phy->txpower_sku_pending = false;
+ 
+-	return 0;
++out:
++	kfree(path);
++	kfree(la);
++
++	return ret;
+ }
+ 
+ int mt7996_mcu_cp_support(struct mt7996_dev *dev, u8 mode)
+diff --git a/mt7996/mt7996.h b/mt7996/mt7996.h
+--- a/mt7996/mt7996.h
++++ b/mt7996/mt7996.h
+@@ -706,6 +706,7 @@
+ 	bool has_aux_rx;
+ 	bool counter_reset;
+ 	bool rdd_tx_paused;
++	bool sku_path_en;
+ 	bool rdd_stopped;
+ 	bool radar_required;
+ 	bool offchan_bcn_stopped;
+@@ -1256,6 +1257,8 @@
+ int mt7996_mcu_set_bssid_mapping_addr(struct mt76_dev *dev, u8 band_idx);
+ int mt7996_mcu_get_chan_mib_info(struct mt7996_phy *phy, bool chan_switch);
+ int mt7996_mcu_get_temperature(struct mt7996_phy *phy);
++bool mt7996_has_power_path_limits(struct mt76_phy *mphy,
++				  struct ieee80211_channel *chan);
+ void mt7996_thermal_cache_reset(struct mt7996_dev *dev);
+ int mt7996_mcu_get_thermal_adc(struct mt7996_phy *phy, u8 action,
+ 			     struct mt7996_thermal_adc_result *result);
