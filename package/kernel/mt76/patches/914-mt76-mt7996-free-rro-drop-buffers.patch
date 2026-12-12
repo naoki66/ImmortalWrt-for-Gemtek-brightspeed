@@ -5,9 +5,11 @@ Return the raw buffer to its page pool when rx_check rejects it or
 build_skb fails, before skipping to the separate MSDU page bookkeeping.
 Preserve successful skb ownership, DMA and token lifetime policy.
 
+diff --git a/mt7996/mac.c b/mt7996/mac.c
+index c9163107..316fa038 100644
 --- a/mt7996/mac.c
 +++ b/mt7996/mac.c
-@@ -1933,12 +1933,16 @@
+@@ -2190,12 +2190,16 @@ void mt7996_rro_rx_process(struct mt76_dev *mdev, void *data)
  				goto next_page;
  			}
  

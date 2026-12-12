@@ -1,0 +1,62 @@
+Subject: [PATCH] netfilter: invalidate direct flows on station path changes
+
+diff --git a/net/netfilter/nf_flow_table_core.c b/net/netfilter/nf_flow_table_core.c
+index 06ae4e5..37f1955 100644
+--- a/net/netfilter/nf_flow_table_core.c
++++ b/net/netfilter/nf_flow_table_core.c
+@@ -8,6 +8,7 @@
+ #include <linux/netdevice.h>
+ #include <linux/etherdevice.h>
+ #include <net/ip.h>
++#include <net/netevent.h>
+ #include <net/ip6_route.h>
+ #include <net/netfilter/nf_flow_table.h>
+ #include <net/netfilter/nf_conntrack.h>
+@@ -935,6 +936,21 @@ static int nf_flow_table_switchdev_event(struct notifier_block *nb,
+ 	return NOTIFY_DONE;
+ }
+ 
++static int nf_flow_table_bridge_path_event(struct notifier_block *nb,
++					   unsigned long event, void *ptr)
++{
++	const struct netevent_bridge_path *change = ptr;
++
++	if (event == NETEVENT_BRIDGE_PATH_CHANGE)
++		nf_flow_table_cleanup_mac(dev_net(change->dev), change->addr);
++
++	return NOTIFY_DONE;
++}
++
++static struct notifier_block flow_offload_bridge_path_notifier = {
++	.notifier_call = nf_flow_table_bridge_path_event,
++};
++
+ static struct notifier_block flow_offload_switchdev_notifier = {
+ 	.notifier_call = nf_flow_table_switchdev_event,
+ };
+@@ -1049,11 +1065,17 @@ static int __init nf_flow_table_module_init(void)
+ 	ret = register_switchdev_notifier(&flow_offload_switchdev_notifier);
+ 	if (ret)
+ 		goto out_switchdev;
++
++	ret = register_netevent_notifier(&flow_offload_bridge_path_notifier);
++	if (ret)
++		goto out_bridge_path;
+ #endif
+ 
+ 	return 0;
+ 
+ #if IS_ENABLED(CONFIG_NET_SWITCHDEV)
++out_bridge_path:
++	unregister_switchdev_notifier(&flow_offload_switchdev_notifier);
+ out_switchdev:
+ 	destroy_workqueue(flow_mac_cleanup_wq);
+ out_wq:
+@@ -1070,6 +1092,7 @@ static void __exit nf_flow_table_module_exit(void)
+ {
+ #if IS_ENABLED(CONFIG_NET_SWITCHDEV)
+ 	unregister_switchdev_notifier(&flow_offload_switchdev_notifier);
++	unregister_netevent_notifier(&flow_offload_bridge_path_notifier);
+ 	flush_workqueue(flow_mac_cleanup_wq);
+ 	destroy_workqueue(flow_mac_cleanup_wq);
+ #endif

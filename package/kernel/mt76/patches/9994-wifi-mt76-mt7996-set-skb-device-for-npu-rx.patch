@@ -18,10 +18,11 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  1 file changed, 8 insertions(+)
 
 diff --git a/mt7996/mac.c b/mt7996/mac.c
+index 316fa038..8f41b7fa 100644
 --- a/mt7996/mac.c
 +++ b/mt7996/mac.c
-@@ -681,6 +681,14 @@ mt7996_mac_fill_rx(struct mt7996_dev *dev, enum mt76_rxq_id q,
- 		status->flag |= RX_FLAG_8023;
+@@ -631,6 +631,14 @@ mt7996_mac_fill_rx(struct mt7996_dev *dev, enum mt76_rxq_id q,
+ 				mt7996_mac_rx_no_flow_learn(fc, qos_ctl);
  		mt7996_wed_check_ppe(dev, &dev->mt76.q_rx[q], msta, skb,
  				     *info);
 +		if (msta && msta->vif &&
@@ -35,5 +36,3 @@ diff --git a/mt7996/mac.c b/mt7996/mac.c
  		mt76_npu_check_ppe(&dev->mt76, skb, *info);
  	}
  
--- 
-2.51.0

@@ -18,9 +18,11 @@ Signed-off-by: Jihong Min <hurryman2212@gmail.com>
  mt7996/mcu.c | 3 +++
  1 file changed, 3 insertions(+)
 
+diff --git a/mt7996/mcu.c b/mt7996/mcu.c
+index db02a070..65b171b1 100644
 --- a/mt7996/mcu.c
 +++ b/mt7996/mcu.c
-@@ -2962,6 +2962,9 @@ mt7996_mcu_sta_rate_ctrl_tlv(struct sk_b
+@@ -4244,6 +4244,9 @@ mt7996_mcu_sta_rate_ctrl_tlv(struct sk_buff *skb, struct mt7996_dev *dev,
  			ra->af = le16_get_bits(link_sta->he_6ghz_capa.capa,
  					       IEEE80211_HE_6GHZ_CAP_MAX_AMPDU_LEN_EXP);
  	}

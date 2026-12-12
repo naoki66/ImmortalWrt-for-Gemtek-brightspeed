@@ -1,0 +1,82 @@
+Subject: [PATCH] wifi: mt76: expand MT7996 NPU hardware tokens with firmware 0.1111
+
+Based on dcc2faa6ae by Yanghan Ye.
+
+diff --git a/mt7996/mt7996.h b/mt7996/mt7996.h
+index f1f9e066..e7b8165f 100644
+--- a/mt7996/mt7996.h
++++ b/mt7996/mt7996.h
+@@ -106,6 +106,8 @@
+ #define MT7996_EXT_EEPROM_BLOCK_SIZE	1024
+ #define MT7996_TOKEN_SIZE		16384
+ #define MT7996_HW_TOKEN_SIZE		8192
++#define MT7996_NPU_HW_TOKEN_SIZE	16384
++#define MT7996_NPU_TX_BUFID_MIN_SIZE	0xe000
+
+ #define MT7996_CFEND_RATE_DEFAULT	0x49	/* OFDM 24M */
+ #define MT7996_CFEND_RATE_11B		0x03	/* 11B LP, 11M */
+diff --git a/mt7996/npu.c b/mt7996/npu.c
+index 85353b8e..1c02be8e 100644
+--- a/mt7996/npu.c
++++ b/mt7996/npu.c
+@@ -4,6 +4,8 @@
+  * Author: Lorenzo Bianconi <lorenzo@kernel.org>
+  */
+ #include <linux/kernel.h>
++#include <linux/of_reserved_mem.h>
++#include <linux/sizes.h>
+ #include <linux/soc/airoha/airoha_offload.h>
+
+ #include "mt7996.h"
+@@ -200,10 +202,24 @@ static int mt7996_npu_txrx_offload_init(struct mt7996_dev *dev,
+ 	return 0;
+ }
+
++static bool mt7996_npu_has_tx_memory(struct airoha_npu *npu)
++{
++	struct device_node *np = npu->dev->of_node;
++	struct resource res;
++
++	if (!np ||
++	    of_reserved_mem_region_to_resource_byname(np, "tx-bufid", &res) ||
++	    resource_size(&res) < MT7996_NPU_TX_BUFID_MIN_SIZE)
++		return false;
++
++	return !of_reserved_mem_region_to_resource_byname(np, "tx-pkt", &res) &&
++	       resource_size(&res) >= MT7996_NPU_HW_TOKEN_SIZE * SZ_2K;
++}
++
+ static int mt7996_npu_offload_init(struct mt7996_dev *dev,
+ 				   struct airoha_npu *npu)
+ {
+-	u32 val;
++	u32 val, hw_tokens = MT7996_HW_TOKEN_SIZE;
+ 	int err;
+
+ 	err = mt76_npu_get_msg(npu, 0, WLAN_FUNC_GET_WAIT_NPU_VERSION,
+@@ -232,12 +248,23 @@ static int mt7996_npu_offload_init(struct mt7996_dev *dev,
+ 	if (err)
+ 		return err;
+
++	/* Keep the token partition measured with firmware 0.1111 specific
++	 * to that ABI. The total token ID range is unchanged.
++	 */
++	if (is_mt7996(&dev->mt76) && val == 1111 &&
++	    mt7996_npu_has_tx_memory(npu))
++		hw_tokens = MT7996_NPU_HW_TOKEN_SIZE;
++
+ 	err = mt76_npu_send_msg(npu, 0, WLAN_FUNC_SET_WAIT_TOKEN_ID_SIZE,
+-				MT7996_HW_TOKEN_SIZE, GFP_KERNEL);
++				hw_tokens, GFP_KERNEL);
+ 	if (err)
+ 		return err;
+
+-	dev->mt76.token_start = MT7996_HW_TOKEN_SIZE;
++	spin_lock_bh(&dev->mt76.token_lock);
++	dev->mt76.token_start = hw_tokens;
++	dev->mt76.token_size = MT7996_TOKEN_SIZE + MT7996_HW_TOKEN_SIZE -
++			       hw_tokens;
++	spin_unlock_bh(&dev->mt76.token_lock);
+
+ 	return 0;
+ }

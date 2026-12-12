@@ -12,9 +12,11 @@ at indices 61..95, giving 96 total) so existing driver/MIB stat indices
 
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 ---
+diff --git a/mt7996/main.c b/mt7996/main.c
+index 102f72b9..51b32283 100644
 --- a/mt7996/main.c
 +++ b/mt7996/main.c
-@@ -2941,6 +2941,7 @@ static const char mt7996_gstrings_stats[
+@@ -4183,6 +4183,7 @@ static const char mt7996_gstrings_stats[][ETH_GSTRING_LEN] = {
  	"rx_pfdrop_cnt",
  	"rx_vec_queue_overflow_drop_cnt",
  	"rx_ba_cnt",
@@ -22,7 +24,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  
  	/* per vif counters */
  	"v_tx_mode_cck",
-@@ -3052,7 +3053,7 @@ void mt7996_get_et_stats(struct ieee8021
+@@ -4295,7 +4296,7 @@ void mt7996_get_et_stats(struct ieee80211_hw *hw,
  	data[ei++] = mib->tx_bf_ibf_ppdu_cnt;
  
  	/* Tx ampdu stat */
@@ -31,7 +33,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  		data[ei++] = phy->mt76->aggr_stats[i];
  	data[ei++] = phy->mib.ba_miss_cnt;
  
-@@ -3098,6 +3099,7 @@ void mt7996_get_et_stats(struct ieee8021
+@@ -4341,6 +4342,7 @@ void mt7996_get_et_stats(struct ieee80211_hw *hw,
  	data[ei++] = mib->rx_pfdrop_cnt;
  	data[ei++] = mib->rx_vec_queue_overflow_drop_cnt;
  	data[ei++] = mib->rx_ba_cnt;

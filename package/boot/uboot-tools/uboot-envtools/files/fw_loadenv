@@ -11,9 +11,23 @@ if (fs.lsdir(path)) {
 	exit(0);
 }
 
+if (!fs.stat('/etc/fw_env.config')) {
+	let error = fs.error();
+	if (error == 'No such file or directory')
+		exit(0);
+	warn(`Cannot access /etc/fw_env.config: ${error}\n`);
+	exit(1);
+}
+
 let fp = fs.popen('fw_printenv');
+if (!fp) {
+	warn(`Cannot start fw_printenv: ${fs.error()}\n`);
+	exit(1);
+}
 let raw = fp.read('all');
-fp.close();
+let status = fp.close();
+if (status != 0)
+	exit(1);
 
 if (!length(raw))
 	exit(0);

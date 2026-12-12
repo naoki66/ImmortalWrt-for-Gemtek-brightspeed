@@ -9,6 +9,8 @@ mediatek,eeprom-merge-otp device-tree property.
 Signed-off-by: pbs05 <27010143+pbs05@users.noreply.github.com>
 Signed-off-by: naoki66 <naoki66@qq.com>
 
+diff --git a/mt7915/eeprom.c b/mt7915/eeprom.c
+index 0ab02580..c480b8b5 100644
 --- a/mt7915/eeprom.c
 +++ b/mt7915/eeprom.c
 @@ -2,6 +2,7 @@
@@ -19,7 +21,7 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  #include <linux/moduleparam.h>
  #include "mt7915.h"
  #include "eeprom.h"
-@@ -119,6 +120,112 @@ out:
+@@ -126,6 +127,112 @@ out:
  	return ret;
  }
  
@@ -132,7 +134,7 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  static int mt7915_eeprom_load(struct mt7915_dev *dev)
  {
  	int ret;
-@@ -280,6 +386,12 @@ int mt7915_eeprom_init(struct mt7915_dev
+@@ -285,6 +392,12 @@ int mt7915_eeprom_init(struct mt7915_dev *dev)
  			return ret;
  	}
  

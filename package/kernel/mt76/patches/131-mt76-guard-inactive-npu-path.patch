@@ -4,21 +4,11 @@ Upstream-Status: Inappropriate [local fault isolation candidate]
 Keep the official NPU attachment path enabled by default. Retain cleanup
 and allocation guards for failed initialization or load-time opt-out.
 
---- a/npu.c
-+++ b/npu.c
-@@ -54,6 +54,9 @@
- 
- void mt76_npu_queue_cleanup(struct mt76_dev *dev, struct mt76_queue *q)
- {
-+	if (!q->ndesc)
-+		return;
-+
- 	spin_lock_bh(&q->lock);
- 	while (q->queued > 0) {
- 		struct mt76_queue_entry *e = &q->entry[q->tail];
+diff --git a/mt7996/npu.c b/mt7996/npu.c
+index 3fb9f39c..9703347d 100644
 --- a/mt7996/npu.c
 +++ b/mt7996/npu.c
-@@ -561,6 +561,9 @@
+@@ -560,6 +560,9 @@ int mt7996_npu_hw_init(struct mt7996_dev *dev)
  {
  	int i, err;
  
@@ -28,3 +18,17 @@ and allocation guards for failed initialization or load-time opt-out.
  	BUILD_BUG_ON(ARRAY_SIZE(dev->npu_txd_addr) % 3);
  
  	for (i = 0; i < ARRAY_SIZE(dev->npu_txd_addr); i += 3) {
+diff --git a/npu.c b/npu.c
+index 2b6b3de0..58de59ec 100644
+--- a/npu.c
++++ b/npu.c
+@@ -49,6 +49,9 @@ int mt76_npu_fill_rx_queue(struct mt76_dev *dev, struct mt76_queue *q)
+ 
+ void mt76_npu_queue_cleanup(struct mt76_dev *dev, struct mt76_queue *q)
+ {
++	if (!q->ndesc)
++		return;
++
+ 	spin_lock_bh(&q->lock);
+ 	while (q->queued > 0) {
+ 		struct mt76_queue_entry *e = &q->entry[q->tail];

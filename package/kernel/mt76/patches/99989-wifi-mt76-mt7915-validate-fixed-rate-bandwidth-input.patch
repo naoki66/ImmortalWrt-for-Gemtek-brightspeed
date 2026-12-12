@@ -14,9 +14,11 @@ than 8 fields are given.
 
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 ---
+diff --git a/mt7915/debugfs.c b/mt7915/debugfs.c
+index 14a800ba..5d316af7 100644
 --- a/mt7915/debugfs.c
 +++ b/mt7915/debugfs.c
-@@ -1423,6 +1423,7 @@ static ssize_t mt7915_sta_fixed_rate_set
+@@ -1378,6 +1378,7 @@ static ssize_t mt7915_sta_fixed_rate_set(struct file *file,
  	struct sta_phy phy = {};
  	char buf[100];
  	int ret;
@@ -24,7 +26,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	u32 field;
  	u8 i, gi, he_ltf;
  
-@@ -1446,8 +1447,8 @@ static ssize_t mt7915_sta_fixed_rate_set
+@@ -1401,8 +1402,8 @@ static ssize_t mt7915_sta_fixed_rate_set(struct file *file,
  	 * stbc - off: 0, on: 1
  	 * he_ltf - 1xltf: 0, 2xltf: 1, 4xltf: 2
  	 */
@@ -35,7 +37,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  		   &phy.ldpc, &phy.stbc, &he_ltf) != 8) {
  		dev_warn(dev->mt76.dev,
  			 "format: Mode BW NSS MCS (HE)GI LDPC STBC HE_LTF\n");
-@@ -1455,6 +1456,10 @@ static ssize_t mt7915_sta_fixed_rate_set
+@@ -1410,6 +1411,10 @@ static ssize_t mt7915_sta_fixed_rate_set(struct file *file,
  		goto out;
  	}
  

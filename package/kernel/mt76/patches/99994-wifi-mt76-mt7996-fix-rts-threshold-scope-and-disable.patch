@@ -23,9 +23,23 @@ Fix three RTS threshold defects on multi-radio MT7996 devices:
    pkt_thresh = 2 while leaving unverified MT7992/MT7990 behavior intact.
 
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+diff --git a/mt7996/init.c b/mt7996/init.c
+index c7c7662a..f0c319b9 100644
+--- a/mt7996/init.c
++++ b/mt7996/init.c
+@@ -434,6 +434,7 @@ mt7996_init_wiphy_band(struct ieee80211_hw *hw, struct mt7996_phy *phy)
+ 	phy->beacon_rate = -1;
+ 	phy->txpower = INT_MIN;
+ 	phy->rxfilter = MT_WF_RFCR_DROP_OTHER_UC;
++	phy->rts_thresh = U32_MAX;
+ 
+ 	if (phy->mt76->cap.has_2ghz) {
+ 		phy->mt76->sband_2g.sband.ht_cap.cap |=
+diff --git a/mt7996/main.c b/mt7996/main.c
+index 51b32283..7869aa8d 100644
 --- a/mt7996/main.c
 +++ b/mt7996/main.c
-@@ -14,7 +14,7 @@ int mt7996_run(struct mt7996_phy *phy)
+@@ -56,7 +56,7 @@ int mt7996_run(struct mt7996_phy *phy)
  
  	mt7996_mac_enable_nf(dev, phy->mt76->band_idx);
  
@@ -34,7 +48,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	if (ret)
  		return ret;
  
-@@ -2298,18 +2298,63 @@ static int mt7996_set_rts_threshold(stru
+@@ -3359,18 +3359,63 @@ static int mt7996_set_rts_threshold(struct ieee80211_hw *hw, int radio_idx,
  				    u32 val)
  {
  	struct mt7996_dev *dev = mt7996_hw_dev(hw);
@@ -102,9 +116,11 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	mutex_unlock(&dev->mt76.mutex);
  
  	return ret;
+diff --git a/mt7996/mcu.c b/mt7996/mcu.c
+index 8975b37d..90342768 100644
 --- a/mt7996/mcu.c
 +++ b/mt7996/mcu.c
-@@ -5981,6 +5981,8 @@ int mt7996_mcu_set_bssid_mapping_addr(st
+@@ -10317,6 +10317,8 @@ int mt7996_mcu_set_bssid_mapping_addr(struct mt76_dev *dev, u8 band_idx)
  
  int mt7996_mcu_set_rts_thresh(struct mt7996_phy *phy, u32 val)
  {
@@ -113,7 +129,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	struct {
  		u8 band_idx;
  		u8 _rsv[3];
-@@ -5993,10 +5995,20 @@ int mt7996_mcu_set_rts_thresh(struct mt7
+@@ -10329,10 +10331,20 @@ int mt7996_mcu_set_rts_thresh(struct mt7996_phy *phy, u32 val)
  		.band_idx = phy->mt76->band_idx,
  		.tag = cpu_to_le16(UNI_BAND_CONFIG_RTS_THRESHOLD),
  		.len = cpu_to_le16(sizeof(req) - 4),
@@ -136,20 +152,15 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	return mt76_mcu_send_msg(&phy->dev->mt76, MCU_WM_UNI_CMD(BAND_CONFIG),
  				 &req, sizeof(req), true);
  }
---- a/mt7996/init.c
-+++ b/mt7996/init.c
-@@ -554,7 +554,8 @@ mt7996_init_wiphy_band(struct ieee80211_
- 	phy->slottime = 9;
- 	phy->beacon_rate = -1;
- 	phy->txpower = INT_MIN;
- 	phy->rxfilter = MT_WF_RFCR_DROP_OTHER_UC;
-+	phy->rts_thresh = U32_MAX;
- 
- 	if (phy->mt76->cap.has_2ghz) {
- 		phy->mt76->sband_2g.sband.ht_cap.cap |=
+diff --git a/mt7996/mt7996.h b/mt7996/mt7996.h
+index fc7382b3..f1f9e066 100644
 --- a/mt7996/mt7996.h
 +++ b/mt7996/mt7996.h
-@@ -480,2 +480,3 @@ struct mt7996_phy {
+@@ -644,6 +644,7 @@ struct mt7996_phy {
+ 	u32 throttle_temp[2]; /* 0: critical high, 1: maximum */
+ 
  	u32 rxfilter;
 +	u32 rts_thresh;
  	u64 omac_mask;
+ 
+ 	u16 noise;

@@ -10,9 +10,11 @@ peer's Extended Capabilities A-MSDU subframe count.
 
 Signed-off-by: Shayne Chen <shayne.chen@mediatek.com>
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+diff --git a/mt7996/mcu.c b/mt7996/mcu.c
+index f6ec79a4..8975b37d 100644
 --- a/mt7996/mcu.c
 +++ b/mt7996/mcu.c
-@@ -2096,6 +2096,7 @@ mt7996_mcu_sta_amsdu_tlv(struct mt7996_d
+@@ -3325,6 +3325,7 @@ mt7996_mcu_sta_amsdu_tlv(struct mt7996_dev *dev, struct sk_buff *skb,
  {
  	struct sta_rec_amsdu *amsdu;
  	struct tlv *tlv;
@@ -20,7 +22,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  
  	if (vif->type != NL80211_IFTYPE_STATION &&
  	    vif->type != NL80211_IFTYPE_MESH_POINT &&
-@@ -2105,9 +2106,13 @@ mt7996_mcu_sta_amsdu_tlv(struct mt7996_d
+@@ -3334,9 +3335,13 @@ mt7996_mcu_sta_amsdu_tlv(struct mt7996_dev *dev, struct sk_buff *skb,
  	if (!link_sta->agg.max_amsdu_len)
  		return;
  

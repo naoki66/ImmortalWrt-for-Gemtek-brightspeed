@@ -1,0 +1,132 @@
+Subject: [PATCH] net: airoha: relink after completed USXGMII renegotiation
+
+Wait for a current in-band partner word and preserve the link edge until
+phylink can apply the new rate. Respect the calibration retry limit and
+clear stale RTL826x master/slave status.
+
+--- a/drivers/net/pcs/airoha/pcs-airoha-common.c
++++ b/drivers/net/pcs/airoha/pcs-airoha-common.c
+@@ -680,9 +680,13 @@
+ 	return 0;
+ }
+ 
+-static void airoha_pcs_get_state_usxgmii(struct airoha_pcs_priv *priv, int index,
++static void airoha_pcs_get_state_usxgmii(struct airoha_pcs_port *port,
++					 unsigned int neg_mode,
+ 					 struct phylink_link_state *state)
+ {
++	struct airoha_pcs_priv *priv = port->priv;
++	int index = port->index;
++	int link_speed = READ_ONCE(port->usxgmii_link_speed);
+ 	const struct airoha_pcs_match_data *data = priv->data;
+ 	struct airoha_pcs_maps *maps = &priv->maps[index];
+ 	u32 an_done = 0, lpa = 0;
+@@ -706,8 +710,19 @@
+ 
+ 	state->link = !!(lpa & MDIO_USXGMII_LINK);
+ 	state->an_complete = !!(an_done & AIROHA_PCS_USXGMII_PCS_AN_COMPLETE);
++	if (neg_mode == PHYLINK_PCS_NEG_INBAND_ENABLED && !state->an_complete) {
++		state->link = false;
++		return;
++	}
+ 
+ 	phylink_decode_usxgmii_word(state, lpa);
++
++	/* Let phylink reprogram the MAC on a live speed transition. */
++	if (neg_mode == PHYLINK_PCS_NEG_INBAND_ENABLED && state->link &&
++	    link_speed != SPEED_UNKNOWN && link_speed != state->speed) {
++		state->link = false;
++		return;
++	}
+ 
+ 	/* The in-band word only reports the negotiated speed once the MAC PCS
+ 	 * has locked, but the rate adapter has to run at that speed for RX and
+@@ -773,7 +788,7 @@
+ 		airoha_pcs_get_state_hsgmii(priv, port->index, state);
+ 		break;
+ 	case PHY_INTERFACE_MODE_USXGMII:
+-		airoha_pcs_get_state_usxgmii(priv, port->index, state);
++		airoha_pcs_get_state_usxgmii(port, neg_mode, state);
+ 		break;
+ 	case PHY_INTERFACE_MODE_10GBASER:
+ 		airoha_pcs_get_state_10gbaser(priv, port->index, state);
+@@ -1153,6 +1168,9 @@
+ 			  AIROHA_PCS_XFI_RXMBI_STOP |
+ 			  AIROHA_PCS_XFI_TXMPI_STOP |
+ 			  AIROHA_PCS_XFI_TXMBI_STOP);
++
++	if (interface == PHY_INTERFACE_MODE_USXGMII)
++		WRITE_ONCE(port->usxgmii_link_speed, speed);
+ }
+ 
+ static void airoha_pcs_link_down(struct phylink_pcs *pcs)
+@@ -1162,6 +1180,8 @@
+ 	struct airoha_pcs_maps *maps;
+ 
+ 	maps = &priv->maps[port->index];
++
++	WRITE_ONCE(port->usxgmii_link_speed, SPEED_UNKNOWN);
+ 
+ 	/* MPI MBI disable */
+ 	regmap_set_bits(maps->pcs_mac, AIROHA_PCS_XFI_MAC_XFI_GIB_CFG,
+@@ -1179,6 +1199,8 @@
+ 	struct airoha_pcs_maps *maps;
+ 
+ 	maps = &priv->maps[port->index];
++
++	WRITE_ONCE(port->usxgmii_link_speed, SPEED_UNKNOWN);
+ 
+ 	/* Select HSGMII or USXGMII in SCU regs */
+ 	airoha_pcs_setup_scu(priv, port->index, interface);
+@@ -1612,6 +1634,7 @@
+ 
+ 		port->priv = priv;
+ 		port->index = index;
++		port->usxgmii_link_speed = SPEED_UNKNOWN;
+ 		port->pcs.poll = true;
+ 		port->pcs.ops = &airoha_pcs_ops;
+ 
+--- a/drivers/net/pcs/airoha/pcs-airoha.h
++++ b/drivers/net/pcs/airoha/pcs-airoha.h
+@@ -1695,6 +1695,7 @@
+ 	struct airoha_pcs_priv *priv;
+ 	phy_interface_t interface;
+ 	int index;
++	int usxgmii_link_speed;
+ 
+ 	struct phylink_pcs pcs;
+ };
+--- a/drivers/net/pcs/airoha/pcs-an7581.c
++++ b/drivers/net/pcs/airoha/pcs-an7581.c
+@@ -3413,18 +3413,17 @@
+ 	 * If it's detected that the FreqDet module is not locked, retry
+ 	 * calibration. From observation on real hardware with a 10g SFP module,
+ 	 * it required a maximum of an additional calibration to actually make
+-	 * the FreqDet module to lock. Try 10 times before failing to handle
+-	 * really strange case.
++	 * the FreqDet module to lock. Stop after the configured number of
++	 * calibration attempts.
+ 	 */
+ 	regmap_read(pcs_pma, AIROHA_PCS_PMA_RX_FREQDET, &val);
+ 	if (!(val & AIROHA_PCS_PMA_FBCK_LOCK)) {
+-		if (calibration_try > AIROHA_PCS_MAX_CALIBRATION_TRY) {
++		if (++calibration_try >= AIROHA_PCS_MAX_CALIBRATION_TRY) {
+ 			dev_err(priv->dev, "No FBCK Lock from FreqDet module after %d calibration try. PCS won't work.\n",
+ 				AIROHA_PCS_MAX_CALIBRATION_TRY);
+ 			return -EIO;
+ 		}
+ 
+-		calibration_try++;
+ 
+ 		dev_dbg(priv->dev, "No FBCK Lock from FreqDet module, retry calibration.\n");
+ 		goto retry_calibration;
+--- a/drivers/net/phy/realtek/realtek_main.c
++++ b/drivers/net/phy/realtek/realtek_main.c
+@@ -3643,6 +3643,7 @@
+ 	phydev->duplex = DUPLEX_UNKNOWN;
+ 	phydev->pause = 0;
+ 	phydev->asym_pause = 0;
++	phydev->master_slave_state = MASTER_SLAVE_STATE_UNKNOWN;
+ 
+ 	ret = genphy_c45_read_link(phydev);
+ 	if (ret)

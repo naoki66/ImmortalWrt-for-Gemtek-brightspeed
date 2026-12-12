@@ -1,0 +1,100 @@
+Subject: [PATCH] wifi: mac80211: invalidate station paths after AP VLAN and link changes
+
+Based on the AP VLAN path invalidation by Yanghan Ye in a491c8af665c.
+
+diff --git a/net/mac80211/cfg.c b/net/mac80211/cfg.c
+index 690b840..178683f 100644
+--- a/net/mac80211/cfg.c
++++ b/net/mac80211/cfg.c
+@@ -13,6 +13,7 @@
+ #include <linux/rtnetlink.h>
+ #include <linux/slab.h>
+ #include <net/net_namespace.h>
++#include <net/netevent.h>
+ #include <linux/rcupdate.h>
+ #include <linux/fips.h>
+ #include <linux/if_ether.h>
+@@ -3247,10 +3248,15 @@ static int ieee80211_change_station(struct wiphy *wiphy,
+ 		if (test_sta_flag(sta, WLAN_STA_AUTHORIZED))
+ 			ieee80211_vif_dec_num_mcast(sta->sdata);
+ 
+-		sta->sdata = vlansdata;
++		WRITE_ONCE(sta->sdata, vlansdata);
+ 		ieee80211_check_fast_rx(sta);
+ 		ieee80211_check_fast_xmit(sta);
+ 
++		/* Wait for readers that resolved the previous RX device. */
++		synchronize_net();
++		drv_flow_offload_flush(local, vlansdata, sta, NULL);
++		netevent_bridge_path_change(vlansdata->dev, sta->sta.addr);
++
+ 		if (test_sta_flag(sta, WLAN_STA_AUTHORIZED)) {
+ 			ieee80211_vif_inc_num_mcast(sta->sdata);
+ 			cfg80211_send_layer2_update(sta->sdata->dev,
+diff --git a/net/mac80211/iface.c b/net/mac80211/iface.c
+index 212103d..00e36b1 100644
+--- a/net/mac80211/iface.c
++++ b/net/mac80211/iface.c
+@@ -1072,6 +1072,12 @@ static int ieee80211_netdev_fill_forward_path(struct net_device_path_ctx *ctx,
+ 	if (!sta)
+ 		goto out;
+ 
++	if ((sdata->vif.type == NL80211_IFTYPE_AP ||
++	     sdata->vif.type == NL80211_IFTYPE_AP_VLAN) &&
++	    (READ_ONCE(sta->sdata) != sdata ||
++	     !test_sta_flag(sta, WLAN_STA_AUTHORIZED)))
++		goto out;
++
+ 	ret = drv_net_fill_forward_path(local, sdata, &sta->sta, ctx, path);
+ out:
+ 	rcu_read_unlock();
+diff --git a/net/mac80211/sta_info.c b/net/mac80211/sta_info.c
+index dbcfe22..893da81 100644
+--- a/net/mac80211/sta_info.c
++++ b/net/mac80211/sta_info.c
+@@ -19,6 +19,7 @@
+ #include <linux/rtnetlink.h>
+ 
+ #include <net/mac80211.h>
++#include <net/netevent.h>
+ #include "ieee80211_i.h"
+ #include "driver-ops.h"
+ #include "rate.h"
+@@ -1543,6 +1544,12 @@ static int _sta_info_move_state(struct sta_info *sta,
+ 
+ 			ieee80211_clear_fast_xmit(sta);
+ 			ieee80211_clear_fast_rx(sta);
++			if (sta->sdata->vif.type == NL80211_IFTYPE_AP ||
++			    sta->sdata->vif.type == NL80211_IFTYPE_AP_VLAN) {
++				synchronize_net();
++				netevent_bridge_path_change(sta->sdata->dev,
++							    sta->sta.addr);
++			}
+ 		}
+ 		break;
+ 	case IEEE80211_STA_AUTHORIZED:
+@@ -3568,6 +3575,12 @@ int ieee80211_sta_activate_link(struct sta_info *sta, unsigned int link_id)
+ 		return ret;
+ 	}
+ 
++	if (sdata->vif.type == NL80211_IFTYPE_AP ||
++	    sdata->vif.type == NL80211_IFTYPE_AP_VLAN) {
++		synchronize_net();
++		netevent_bridge_path_change(sdata->dev, sta->sta.addr);
++	}
++
+ hash:
+ 	ret = link_sta_info_hash_add(sdata->local, link_sta);
+ 	WARN_ON(ret);
+@@ -3666,6 +3679,11 @@ void ieee80211_sta_remove_link(struct sta_info *sta, unsigned int link_id)
+ 
+ 	sta_remove_link(sta, link_id, true, drv);
+ 	sta_link_drv_stats_free(drv);
++	if (sdata->vif.type == NL80211_IFTYPE_AP ||
++	    sdata->vif.type == NL80211_IFTYPE_AP_VLAN) {
++		synchronize_net();
++		netevent_bridge_path_change(sdata->dev, sta->sta.addr);
++	}
+ }
+ 
+ static void ieee80211_sta_epcs_edca(struct ieee80211_link_data *link,

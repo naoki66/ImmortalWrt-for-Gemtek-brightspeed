@@ -16,31 +16,8 @@ it does not match the existing host TX queue layout.
 This changes NPU TX forward-path metadata, not RX/RRO routing. Hardware
 validation of the new mapping and throughput remains required.
 
---- a/npu.c
-+++ b/npu.c
-@@ -10,6 +10,10 @@
- #include "mt76.h"
- #include "dma.h"
- #include "mt76_connac.h"
-+
-+static bool npu_enable = true;
-+module_param(npu_enable, bool, 0444);
-+MODULE_PARM_DESC(npu_enable, "Enable Airoha NPU WLAN offload (load-time only)");
- 
- #define MT76_NPU_RX_BUF_SIZE	(1800 + \
- 				 SKB_DATA_ALIGN(sizeof(struct skb_shared_info)))
-@@ -475,6 +479,11 @@
- 	struct airoha_npu *npu;
- 	int err = 0;
- 
-+	if (!npu_enable) {
-+		dev_info(dev->dev, "Airoha NPU WLAN offload disabled by module parameter\n");
-+		return 0;
-+	}
-+
- 	mutex_lock(&dev->mutex);
- 
- 	npu = airoha_npu_get(dev->dev);
+diff --git a/mt7996/main.c b/mt7996/main.c
+index 63ce1965..102f72b9 100644
 --- a/mt7996/main.c
 +++ b/mt7996/main.c
 @@ -3,10 +3,52 @@
@@ -96,7 +73,7 @@ validation of the new mapping and throughput remains required.
  int mt7996_run(struct mt7996_phy *phy)
  {
  	struct mt7996_dev *dev = phy->dev;
-@@ -3267,9 +3309,10 @@
+@@ -4585,9 +4627,10 @@ mt7996_net_fill_forward_path(struct ieee80211_hw *hw,
  		path->mtk_wdma.wdma_idx = wed->wdma_idx;
  	else
  #endif
@@ -110,3 +87,30 @@ validation of the new mapping and throughput remains required.
  	else
  		path->mtk_wdma.wdma_idx = link->mt76.band_idx;
  	path->mtk_wdma.bss = link->mt76.idx;
+diff --git a/npu.c b/npu.c
+index c5169352..2b6b3de0 100644
+--- a/npu.c
++++ b/npu.c
+@@ -11,6 +11,10 @@
+ #include "dma.h"
+ #include "mt76_connac.h"
+ 
++static bool npu_enable = true;
++module_param(npu_enable, bool, 0444);
++MODULE_PARM_DESC(npu_enable, "Enable Airoha NPU WLAN offload (load-time only)");
++
+ #define MT76_NPU_RX_BUF_SIZE	(1800 + \
+ 				 SKB_DATA_ALIGN(sizeof(struct skb_shared_info)))
+ 
+@@ -455,6 +459,11 @@ int mt76_npu_init(struct mt76_dev *dev, phys_addr_t phy_addr, int type)
+ 	struct airoha_npu *npu;
+ 	int err = 0;
+ 
++	if (!npu_enable) {
++		dev_info(dev->dev, "Airoha NPU WLAN offload disabled by module parameter\n");
++		return 0;
++	}
++
+ 	mutex_lock(&dev->mutex);
+ 
+ 	npu = airoha_npu_get(dev->dev);

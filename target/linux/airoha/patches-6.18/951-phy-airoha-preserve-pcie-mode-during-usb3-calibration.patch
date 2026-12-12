@@ -1,0 +1,19 @@
+Subject: [PATCH] phy: airoha: preserve PCIe mode during USB3 analog calibration
+
+Keep the mode selected by the PCIe controller when initializing the
+SCU SerDes through the USB3 PHY used for XR1710G PCIe2.
+
+--- a/drivers/phy/airoha/phy-an7581-usb.c
++++ b/drivers/phy/airoha/phy-an7581-usb.c
+@@ -275,7 +275,10 @@
+ 		an7581_usb_phy_u2_init(priv);
+ 		break;
+ 	case PHY_TYPE_USB3:
+-		ret = phy_set_mode(priv->serdes_phy, PHY_MODE_USB_DEVICE_SS);
++		/* PCIe2 uses the USB3 analog block on AN7581. */
++		ret = phy_set_mode(priv->serdes_phy,
++				   phy_get_mode(phy) == PHY_MODE_PCIE ?
++				   PHY_MODE_PCIE : PHY_MODE_USB_DEVICE_SS);
+ 		if (ret)
+ 			return ret;
+ 

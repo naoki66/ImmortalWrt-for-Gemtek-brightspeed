@@ -85,3 +85,7 @@
 	function-enumerator = <4>;
 	active-low;
 };
+
+&pcie2 {
+	phys = <&usb1_phy PHY_TYPE_USB3>;
+};

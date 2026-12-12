@@ -306,6 +306,7 @@
 
 &pcie2 {
 	status = "okay";
+	phys = <&usb1_phy PHY_TYPE_USB3>;
 	max-link-speed = <2>;
 	airoha,wait-for-pcie0-perst;
 	airoha,scu = <&scuclk>;

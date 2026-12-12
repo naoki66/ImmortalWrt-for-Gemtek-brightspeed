@@ -20,10 +20,10 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  1 file changed, 11 insertions(+), 3 deletions(-)
 
 diff --git a/mt7996/mcu.c b/mt7996/mcu.c
-index 25c3d23538a1..a84bf7f42bc9 100644
+index 65b171b1..c287cd81 100644
 --- a/mt7996/mcu.c
 +++ b/mt7996/mcu.c
-@@ -2475,9 +2475,11 @@ mt7996_mcu_sta_rate_ctrl_tlv(struct sk_buff *skb, struct mt7996_dev *dev,
+@@ -4142,9 +4142,11 @@ mt7996_mcu_sta_rate_ctrl_tlv(struct sk_buff *skb, struct mt7996_dev *dev,
  			     struct mt7996_vif_link *link)
  {
  #define INIT_RCPI 180
@@ -35,7 +35,7 @@ index 25c3d23538a1..a84bf7f42bc9 100644
  	struct cfg80211_chan_def *chandef;
  	struct sta_rec_ra_uni *ra;
  	enum nl80211_band band;
-@@ -2500,11 +2502,17 @@ mt7996_mcu_sta_rate_ctrl_tlv(struct sk_buff *skb, struct mt7996_dev *dev,
+@@ -4165,11 +4167,17 @@ mt7996_mcu_sta_rate_ctrl_tlv(struct sk_buff *skb, struct mt7996_dev *dev,
  	ra->auto_rate = true;
  	ra->phy_mode = mt76_connac_get_phy_mode(mphy, vif, band, link_sta);
  	ra->channel = chandef->chan->hw_value;
@@ -56,5 +56,3 @@ index 25c3d23538a1..a84bf7f42bc9 100644
  	if (supp_rate) {
  		supp_rate &= mask->control[band].legacy;
  		ra->rate_len = hweight32(supp_rate);
--- 
-2.51.0

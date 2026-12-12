@@ -1,0 +1,47 @@
+Subject: [PATCH] net: expose bridge path change notifications
+
+diff --git a/include/net/netevent.h b/include/net/netevent.h
+index 1be3757..59ca0ab 100644
+--- a/include/net/netevent.h
++++ b/include/net/netevent.h
+@@ -14,6 +14,7 @@
+ 
+ struct dst_entry;
+ struct neighbour;
++struct net_device;
+ struct notifier_block ;
+ 
+ struct netevent_redirect {
+@@ -23,6 +24,11 @@ struct netevent_redirect {
+ 	const void *daddr;
+ };
+ 
++struct netevent_bridge_path {
++	const struct net_device *dev;
++	const unsigned char *addr;
++};
++
+ enum netevent_notif_type {
+ 	NETEVENT_NEIGH_UPDATE = 1, /* arg is struct neighbour ptr */
+ 	NETEVENT_REDIRECT,	   /* arg is struct netevent_redirect ptr */
+@@ -30,10 +36,20 @@ enum netevent_notif_type {
+ 	NETEVENT_IPV4_MPATH_HASH_UPDATE, /* arg is struct net ptr */
+ 	NETEVENT_IPV6_MPATH_HASH_UPDATE, /* arg is struct net ptr */
+ 	NETEVENT_IPV4_FWD_UPDATE_PRIORITY_UPDATE, /* arg is struct net ptr */
++	NETEVENT_BRIDGE_PATH_CHANGE,	/* arg is struct netevent_bridge_path ptr */
+ };
+ 
+ int register_netevent_notifier(struct notifier_block *nb);
+ int unregister_netevent_notifier(struct notifier_block *nb);
+ int call_netevent_notifiers(unsigned long val, void *v);
+ 
++/* Publish after changing the forwarding path. */
++static inline void netevent_bridge_path_change(const struct net_device *dev,
++					       const unsigned char *addr)
++{
++	struct netevent_bridge_path change = { .dev = dev, .addr = addr };
++
++	call_netevent_notifiers(NETEVENT_BRIDGE_PATH_CHANGE, &change);
++}
++
+ #endif

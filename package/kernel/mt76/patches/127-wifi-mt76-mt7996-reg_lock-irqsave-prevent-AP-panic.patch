@@ -12,9 +12,11 @@ changed the addr test to INVALID_REG_ADDR. Original: gerrit 12465539
 
 Signed-off-by: Shayne Chen <shayne.chen@mediatek.com>
 ---
+diff --git a/mt7996/mmio.c b/mt7996/mmio.c
+index ee39aa84..ab028298 100644
 --- a/mt7996/mmio.c
 +++ b/mt7996/mmio.c
-@@ -365,29 +365,31 @@
+@@ -391,29 +391,31 @@ void mt7996_memcpy_fromio(struct mt7996_dev *dev, void *buf, u32 offset,
  			  size_t len)
  {
  	u32 addr = __mt7996_reg_addr(dev, offset);
@@ -50,7 +52,7 @@ Signed-off-by: Shayne Chen <shayne.chen@mediatek.com>
  
  	return val;
  }
-@@ -396,28 +398,30 @@
+@@ -422,28 +424,30 @@ static void mt7996_wr(struct mt76_dev *mdev, u32 offset, u32 val)
  {
  	struct mt7996_dev *dev = container_of(mdev, struct mt7996_dev, mt76);
  	u32 addr = __mt7996_reg_addr(dev, offset);

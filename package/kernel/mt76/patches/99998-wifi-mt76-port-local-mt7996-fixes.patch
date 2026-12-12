@@ -1,0 +1,2335 @@
+Subject: [PATCH] wifi: mt76: port local driver fixes to the December 9 baseline
+
+Carry forward the local MT7996 recovery, station and IRQ lifetime fixes,
+RX delivery to the Airoha PPE, thermal calibration and statistics.
+Use the upstream MCU and station APIs introduced after the October pin.
+
+diff --git a/dma.c b/dma.c
+index 9088cd6e..ec71420a 100644
+--- a/dma.c
++++ b/dma.c
+@@ -432,7 +432,7 @@ mt76_dma_tx_cleanup(struct mt76_dev *dev, struct mt76_queue *q, bool flush)
+ 	if (flush)
+ 		last = -1;
+ 	else
+-		last = mt76_dma_read_dma_idx(q, -1);
++		last = mt76_dma_read_dma_idx(q, q->tail);
+
+ 	while (q->queued > 0 && q->tail != last) {
+ 		if ((q->flags & MT_QFLAG_CHECK_DDONE) &&
+@@ -449,7 +449,7 @@ mt76_dma_tx_cleanup(struct mt76_dev *dev, struct mt76_queue *q, bool flush)
+ 		}
+
+ 		if (!flush && q->tail == last)
+-			last = mt76_dma_read_dma_idx(q, -1);
++			last = mt76_dma_read_dma_idx(q, q->tail);
+ 	}
+ 	spin_unlock_bh(&q->cleanup_lock);
+
+diff --git a/dma.h b/dma.h
+index 7694764f..0a9c2922 100644
+--- a/dma.h
++++ b/dma.h
+@@ -62,11 +62,11 @@ mt76_dma_handle_read(struct mt76_queue *q, u32 offset, u32 *val)
+ 	if (q->flags & MT_QFLAG_NPU) {
+ 		struct airoha_npu *npu;
+
+-		*val = 0;
++		*val = ~0U;
+ 		rcu_read_lock();
+ 		npu = rcu_dereference(q->dev->mmio.npu);
+-		if (npu)
+-			regmap_read(npu->regmap, q->wed_regs + offset, val);
++		if (npu && regmap_read(npu->regmap, q->wed_regs + offset, val))
++			*val = ~0U;
+ 		rcu_read_unlock();
+
+ 		return true;
+diff --git a/mac80211.c b/mac80211.c
+index 2d044510..5fa722b6 100644
+--- a/mac80211.c
++++ b/mac80211.c
+@@ -1804,11 +1804,31 @@ mt76_check_sta(struct mt76_dev *dev, struct sk_buff *skb)
+ 	ieee80211_sta_ps_transition(sta, ps);
+ }
+
+-void mt76_rx_complete(struct mt76_dev *dev, struct sk_buff_head *frames,
+-		      struct napi_struct *napi)
++static void mt76_rx_deliver(struct mt76_dev *dev, struct sk_buff *skb,
++			   struct list_head *list, bool amsdu_more)
+ {
+ 	struct ieee80211_sta *sta;
+ 	struct ieee80211_hw *hw;
++#ifdef CONFIG_MT76_NPU
++	const struct mt76_rx_status *status = (void *)skb->cb;
++	struct list_head *last = list->prev;
++	u16 foe = status->npu_foe;
++#endif
++
++	mt76_rx_convert(dev, skb, &hw, &sta);
++	if (amsdu_more)
++		IEEE80211_SKB_RXCB(skb)->flag |= RX_FLAG_AMSDU_MORE;
++	ieee80211_rx_list(hw, sta, skb, list);
++#ifdef CONFIG_MT76_NPU
++	if (foe && list->prev != last &&
++	    list_last_entry(list, struct sk_buff, list) == skb)
++		mt76_npu_check_ppe(dev, skb, foe - 1);
++#endif
++}
++
++void mt76_rx_complete(struct mt76_dev *dev, struct sk_buff_head *frames,
++		      struct napi_struct *napi)
++{
+ 	struct sk_buff *skb, *tmp;
+ 	LIST_HEAD(list);
+
+@@ -1826,10 +1846,7 @@ void mt76_rx_complete(struct mt76_dev *dev, struct sk_buff_head *frames,
+ 		}
+
+ 		skb_shinfo(skb)->frag_list = NULL;
+-		mt76_rx_convert(dev, skb, &hw, &sta);
+-		if (nskb)
+-			IEEE80211_SKB_RXCB(skb)->flag |= RX_FLAG_AMSDU_MORE;
+-		ieee80211_rx_list(hw, sta, skb, &list);
++		mt76_rx_deliver(dev, skb, &list, nskb != NULL);
+
+ 		/* subsequent amsdu frames */
+ 		while (nskb) {
+@@ -1841,10 +1858,7 @@ void mt76_rx_complete(struct mt76_dev *dev, struct sk_buff_head *frames,
+ 			if (only_monitor)
+ 				status->flag |= RX_FLAG_ONLY_MONITOR;
+
+-			mt76_rx_convert(dev, skb, &hw, &sta);
+-			if (nskb)
+-				IEEE80211_SKB_RXCB(skb)->flag |= RX_FLAG_AMSDU_MORE;
+-			ieee80211_rx_list(hw, sta, skb, &list);
++			mt76_rx_deliver(dev, skb, &list, nskb != NULL);
+ 		}
+ 	}
+ 	spin_unlock(&dev->rx_lock);
+diff --git a/mt76.h b/mt76.h
+index 1c12aabf..f455cc52 100644
+--- a/mt76.h
++++ b/mt76.h
+@@ -817,6 +817,7 @@ struct mt76_rx_status {
+ 	u8 phy_idx:2;
+ 	u8 aggr:1;
+ 	u8 no_flow_learn:1;
++	u8 chains:4;
+ 	u8 qos_ctl;
+ 	u16 seqno;
+
+@@ -840,8 +841,10 @@ struct mt76_rx_status {
+ 	   key_id:2, misrouted:1;
+ 	u8 rate_idx;
+ 	u8 nss:5, band:3;
+-	u8 chains;
+ 	s8 chain_signal[IEEE80211_MAX_CHAINS];
++#ifdef CONFIG_MT76_NPU
++	u16 npu_foe; /* One-based FOE index, zero when there is no rate hit. */
++#endif
+ };
+
+ struct mt76_freq_range_power {
+@@ -1187,8 +1190,8 @@ struct mt76_mib_stats {
+
+ 	u32 tx_ampdu_cnt;
+ 	u32 tx_stop_q_empty_cnt;
+-	u32 tx_mpdu_attempts_cnt;
+-	u32 tx_mpdu_success_cnt;
++	u64 tx_mpdu_attempts_cnt;
++	u64 tx_mpdu_success_cnt;
+ 	u32 tx_pkt_ebf_cnt;
+ 	u32 tx_pkt_ibf_cnt;
+
+@@ -1217,8 +1220,8 @@ struct mt76_mib_stats {
+ 	u32 rx_vec_queue_overflow_drop_cnt;
+ 	u32 rx_ba_cnt;
+
+-	u32 tx_amsdu[8];
+-	u32 tx_amsdu_cnt;
++	u64 tx_amsdu[8];
++	u64 tx_amsdu_cnt;
+
+ 	/* mcu_muru_stats */
+ 	u32 dl_cck_cnt;
+@@ -1876,8 +1879,9 @@ int mt76_testmode_set_state(struct mt76_phy *phy, enum mt76_testmode_state state
+ int mt76_testmode_alloc_skb(struct mt76_phy *phy, u32 len);
+
+ #ifdef CONFIG_MT76_NPU
+-void mt76_npu_check_ppe(struct mt76_dev *dev, struct sk_buff *skb,
+-			u32 info);
++void mt76_npu_rx_info(struct mt76_dev *dev, struct sk_buff *skb,
++		     u32 info, bool station);
++void mt76_npu_check_ppe(struct mt76_dev *dev, struct sk_buff *skb, u16 hash);
+ int mt76_npu_dma_add_buf(struct mt76_phy *phy, struct mt76_queue *q,
+ 			 struct sk_buff *skb, struct mt76_queue_buf *buf,
+ 			 void *txwi_ptr);
+@@ -1895,9 +1899,10 @@ int mt76_npu_net_setup_tc(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+ int mt76_npu_send_txrx_addr(struct mt76_dev *dev, int ifindex,
+ 			    u32 direction, u32 i_count_addr,
+ 			    u32 o_status_addr, u32 o_count_addr);
++void mt76_npu_del_sta(struct mt76_dev *dev, int band_idx, u16 wcid_idx);
+ #else
+-static inline void mt76_npu_check_ppe(struct mt76_dev *dev,
+-				      struct sk_buff *skb, u32 info)
++static inline void mt76_npu_rx_info(struct mt76_dev *dev, struct sk_buff *skb,
++				  u32 info, bool station)
+ {
+ }
+
+@@ -1960,6 +1965,11 @@ static inline int mt76_npu_send_txrx_addr(struct mt76_dev *dev, int ifindex,
+ {
+ 	return -EOPNOTSUPP;
+ }
++
++static inline void mt76_npu_del_sta(struct mt76_dev *dev, int band_idx,
++				    u16 wcid_idx)
++{
++}
+ #endif /* CONFIG_MT76_NPU */
+
+ static inline bool mt76_npu_device_active(struct mt76_dev *dev)
+diff --git a/mt7915/debugfs.c b/mt7915/debugfs.c
+index 5d316af7..83075cc1 100644
+--- a/mt7915/debugfs.c
++++ b/mt7915/debugfs.c
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: BSD-3-Clause-Clear
+ /* Copyright (C) 2020 MediaTek Inc. */
+
++#include <linux/math64.h>
+ #include <linux/relay.h>
+ #include "mt7915.h"
+ #include "eeprom.h"
+@@ -761,11 +762,12 @@ mt7915_tx_stats_show(struct seq_file *file, void *data)
+ 	/* Tx amsdu info */
+ 	seq_puts(file, "Tx MSDU statistics:\n");
+ 	for (i = 0; i < ARRAY_SIZE(mib->tx_amsdu); i++) {
+-		seq_printf(file, "AMSDU pack count of %d MSDU in TXD: %8d ",
++		seq_printf(file, "AMSDU pack count of %d MSDU in TXD: %8llu ",
+ 			   i + 1, mib->tx_amsdu[i]);
+ 		if (mib->tx_amsdu_cnt)
+-			seq_printf(file, "(%3d%%)\n",
+-				   mib->tx_amsdu[i] * 100 / mib->tx_amsdu_cnt);
++			seq_printf(file, "(%3llu%%)\n",
++				   div64_u64(mib->tx_amsdu[i] * 100,
++					     mib->tx_amsdu_cnt));
+ 		else
+ 			seq_puts(file, "\n");
+ 	}
+diff --git a/mt792x_debugfs.c b/mt792x_debugfs.c
+index 8eb62fc1..8035c217 100644
+--- a/mt792x_debugfs.c
++++ b/mt792x_debugfs.c
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: BSD-3-Clause-Clear
+ /* Copyright (C) 2023 MediaTek Inc. */
+
++#include <linux/math64.h>
+ #include "mt792x.h"
+
+ static void
+@@ -49,11 +50,12 @@ int mt792x_tx_stats_show(struct seq_file *file, void *data)
+
+ 	seq_puts(file, "Tx MSDU stat:\n");
+ 	for (i = 0; i < ARRAY_SIZE(mib->tx_amsdu); i++) {
+-		seq_printf(file, "AMSDU pack count of %d MSDU in TXD: %8d ",
++		seq_printf(file, "AMSDU pack count of %d MSDU in TXD: %8llu ",
+ 			   i + 1, mib->tx_amsdu[i]);
+ 		if (mib->tx_amsdu_cnt)
+-			seq_printf(file, "(%3d%%)\n",
+-				   mib->tx_amsdu[i] * 100 / mib->tx_amsdu_cnt);
++			seq_printf(file, "(%3llu%%)\n",
++				   div64_u64(mib->tx_amsdu[i] * 100,
++					     mib->tx_amsdu_cnt));
+ 		else
+ 			seq_puts(file, "\n");
+ 	}
+diff --git a/mt7996/debugfs.c b/mt7996/debugfs.c
+index 2018b011..350dd0b9 100644
+--- a/mt7996/debugfs.c
++++ b/mt7996/debugfs.c
+@@ -3,6 +3,7 @@
+  * Copyright (C) 2022 MediaTek Inc.
+  */
+
++#include <linux/math64.h>
+ #include <linux/relay.h>
+ #include "mt7996.h"
+ #include "eeprom.h"
+@@ -13,6 +14,114 @@
+
+ /** global debugfs **/
+
++static ssize_t
++mt7996_thermal_adc_query_write(struct file *file, const char __user *user_buf,
++			       size_t count, loff_t *ppos)
++{
++	struct mt7996_dev *dev = file->private_data;
++	struct mt7996_thermal_adc_debug *diag = &dev->thermal_adc_debug;
++	struct mt7996_phy *phy;
++	unsigned int band, action;
++	char buf[32], *arg, *value;
++	int ret;
++
++	if (!count || count >= sizeof(buf))
++		return -EINVAL;
++	if (copy_from_user(buf, user_buf, count))
++		return -EFAULT;
++	if (memchr(buf, '\0', count))
++		return -EINVAL;
++	buf[count] = '\0';
++	arg = strim(buf);
++	value = strpbrk(arg, " \t");
++	if (!value)
++		return -EINVAL;
++	*value++ = '\0';
++	value = skip_spaces(value);
++	if (kstrtouint(arg, 10, &band) || kstrtouint(value, 10, &action) ||
++	    band >= __MT_MAX_BAND || action > 1)
++		return -EINVAL;
++	if (!mutex_trylock(&dev->mt76.mutex))
++		return -EBUSY;
++
++	phy = __mt7996_phy(dev, band);
++	if (!phy) {
++		ret = -ENODEV;
++		goto out;
++	}
++	if (!test_bit(MT76_STATE_MCU_RUNNING, &dev->mphy.state) ||
++	    test_bit(MT76_MCU_RESET, &dev->mphy.state) ||
++	    test_bit(MT76_RESTART, &dev->mphy.state) ||
++	    test_bit(MT76_RESET, &phy->mt76->state) ||
++	    dev->recovery.hw_full_reset || dev->recovery.restart) {
++		ret = -EBUSY;
++		goto out;
++	}
++	if (diag->queried && time_before(jiffies, diag->next_query)) {
++		ret = -EAGAIN;
++		goto out;
++	}
++
++	memset(diag, 0, sizeof(*diag));
++	diag->band = band;
++	diag->action = action;
++	diag->queried = true;
++	ret = mt7996_mcu_get_thermal_adc(phy, action, &diag->result);
++	diag->status = ret;
++	diag->queried_at = jiffies;
++	diag->next_query = jiffies + (ret ? 30 * HZ : 5 * HZ);
++	if (ret)
++		dev_warn_ratelimited(dev->mt76.dev,
++			"Vendor thermal ADC query band %u action %u failed: %d, firmware status %u\n",
++			band, action, ret, diag->result.fw_status);
++out:
++	mutex_unlock(&dev->mt76.mutex);
++
++	if (ret)
++		return ret;
++	return count;
++}
++
++static const struct file_operations mt7996_thermal_adc_query_fops = {
++	.owner = THIS_MODULE,
++	.open = simple_open,
++	.write = mt7996_thermal_adc_query_write,
++};
++
++static int mt7996_thermal_adc_show(struct seq_file *s, void *data)
++{
++	struct mt7996_dev *dev = s->private;
++	struct mt7996_thermal_adc_debug diag;
++	unsigned int i;
++
++	if (!mutex_trylock(&dev->mt76.mutex))
++		return -EBUSY;
++	diag = dev->thermal_adc_debug;
++	mutex_unlock(&dev->mt76.mutex);
++
++	if (!diag.queried) {
++		seq_puts(s, "not queried; explicit band/action write required\n");
++		return 0;
++	}
++	seq_printf(s, "band=%u action=%u status=%d firmware_status=%u sampled_jiffies=%lu\n",
++		   diag.band, diag.action, diag.status, diag.result.fw_status,
++		   diag.queried_at);
++	if (diag.status)
++		return 0;
++	seq_printf(s, "records=%u; raw fields, scaling and sensor IDs unverified\n",
++		   diag.result.count);
++	for (i = 0; i < diag.result.count; i++)
++		seq_printf(s, "record[%u] info=0x%08x temperature_raw=0x%08x adc_raw=0x%08x\n",
++			   i, diag.result.record[i].info,
++			   diag.result.record[i].temperature,
++			   diag.result.record[i].adc);
++
++	return 0;
++}
++
++DEFINE_SHOW_ATTRIBUTE(mt7996_thermal_adc);
++
++
+ static int
+ mt7996_implicit_txbf_set(void *data, u64 val)
+ {
+@@ -649,39 +758,36 @@ static void
+ mt7996_tx_stats_show_phy(struct seq_file *file, struct mt7996_phy *phy)
+ {
+ 	struct mt76_mib_stats *mib = &phy->mib;
+-	u32 attempts, success, per;
+-	int i;
++	u64 attempts, success;
+
+ 	mt7996_mac_update_stats(phy);
+ 	mt7996_ampdu_stat_read_phy(phy, file);
+
+ 	attempts = mib->tx_mpdu_attempts_cnt;
+ 	success = mib->tx_mpdu_success_cnt;
+-	per = attempts ? 100 - success * 100 / attempts : 100;
+-	seq_printf(file, "Tx attempts: %8u (MPDUs)\n", attempts);
+-	seq_printf(file, "Tx success: %8u (MPDUs)\n", success);
+-	seq_printf(file, "Tx PER: %u%%\n", per);
+-
+-	mt7996_txbf_stat_read_phy(phy, file);
++	seq_printf(file, "Tx attempts: %8llu (MPDUs)\n", attempts);
++	seq_printf(file, "Tx success: %8llu (MPDUs)\n", success);
++	if (attempts) {
++		u64 failed = attempts > success ? attempts - success : 0;
+
+-	/* Tx amsdu info */
+-	seq_puts(file, "Tx MSDU statistics:\n");
+-	for (i = 0; i < ARRAY_SIZE(mib->tx_amsdu); i++) {
+-		seq_printf(file, "AMSDU pack count of %d MSDU in TXD: %8d ",
+-			   i + 1, mib->tx_amsdu[i]);
+-		if (mib->tx_amsdu_cnt)
+-			seq_printf(file, "(%3d%%)\n",
+-				   mib->tx_amsdu[i] * 100 / mib->tx_amsdu_cnt);
+-		else
+-			seq_puts(file, "\n");
++		seq_printf(file, "Tx PER: %llu%%\n",
++			   div64_u64(failed * 100, attempts));
++	} else {
++		seq_puts(file, "Tx PER: N/A\n");
+ 	}
++	seq_printf(file, "Tx RTS ok: %u fail: %u ack fail: %u\n",
++		   mib->rts_cnt, mib->rts_retries_cnt, mib->ack_fail_cnt);
++
++	mt7996_txbf_stat_read_phy(phy, file);
+ }
+
+ static int
+ mt7996_tx_stats_show(struct seq_file *file, void *data)
+ {
+ 	struct mt7996_dev *dev = file->private;
++	struct mt76_mib_stats *mib = &dev->phy.mib;
+ 	struct mt7996_phy *phy = &dev->phy;
++	int i;
+
+ 	mutex_lock(&dev->mt76.mutex);
+
+@@ -693,6 +799,19 @@ mt7996_tx_stats_show(struct seq_file *file, void *data)
+ 	if (phy)
+ 		mt7996_tx_stats_show_phy(file, phy);
+
++	/* Tx amsdu info (device-wide PLE counters) */
++	seq_puts(file, "Tx MSDU statistics (device-wide):\n");
++	for (i = 0; i < ARRAY_SIZE(mib->tx_amsdu); i++) {
++		seq_printf(file, "AMSDU pack count of %d MSDU in TXD: %8llu ",
++			   i + 1, mib->tx_amsdu[i]);
++		if (mib->tx_amsdu_cnt)
++			seq_printf(file, "(%3llu%%)\n",
++				   div64_u64(mib->tx_amsdu[i] * 100,
++					     mib->tx_amsdu_cnt));
++		else
++			seq_puts(file, "\n");
++	}
++
+ 	mutex_unlock(&dev->mt76.mutex);
+
+ 	return 0;
+@@ -1252,6 +1371,45 @@ static int mt7996_vow_atf_get(void *data, u64 *val)
+ DEFINE_DEBUGFS_ATTRIBUTE(fops_vow_atf, mt7996_vow_atf_get, mt7996_vow_atf_set,
+ 			 "%lld\n");
+
++static int mt7996_thermal_hwmon_status_show(struct seq_file *s, void *data)
++{
++	static const char * const reasons[] = {
++		"none", "cache", "error_backoff", "query", "lock_busy", "state_busy",
++	};
++	struct mt7996_dev *dev = s->private;
++	struct mt7996_phy *phy;
++
++	seq_puts(s, "source=vendor_adc_action0 success_ttl_ms=5000 error_backoff_ms=30000\n");
++	mt7996_for_each_phy(dev, phy) {
++		struct mt7996_thermal_cache cache;
++		unsigned long flags, now;
++		const char *state;
++		bool fresh;
++
++		spin_lock_irqsave(&phy->thermal_lock, flags);
++		cache = phy->thermal_cache;
++		now = jiffies;
++		spin_unlock_irqrestore(&phy->thermal_lock, flags);
++		fresh = cache.valid && time_before(now, cache.expiry);
++		state = !cache.valid ? "empty" : !fresh ? "expired" :
++			cache.result < 0 ? "error_backoff" : "valid";
++		seq_printf(s, "band=%u cache_state=%s cache_age_ms=%u cache_remaining_ms=%u last_result=%d generation=%u last_read=%s\n",
++			   phy->mt76->band_idx, state,
++			   cache.valid ? jiffies_to_msecs(now - cache.updated) : 0,
++			   fresh ? jiffies_to_msecs(cache.expiry - now) : 0,
++			   cache.result, cache.generation,
++			   cache.last_read < ARRAY_SIZE(reasons) ? reasons[cache.last_read] : "unknown");
++		seq_printf(s, "reads=%llu cache_hits=%llu backoff_hits=%llu busy_lock=%llu busy_state=%llu queries=%llu query_success=%llu query_errors=%llu query_discarded=%llu invalidations=%llu\n",
++			   cache.reads, cache.cache_hits, cache.backoff_hits,
++			   cache.busy_lock, cache.busy_state, cache.queries,
++			   cache.query_success, cache.query_errors,
++			   cache.query_discarded, cache.invalidations);
++	}
++	return 0;
++}
++
++DEFINE_SHOW_ATTRIBUTE(mt7996_thermal_hwmon_status);
++
+ int mt7996_init_debugfs(struct mt7996_dev *dev)
+ {
+ 	struct dentry *dir;
+@@ -1294,6 +1452,13 @@ int mt7996_init_debugfs(struct mt7996_dev *dev)
+ 	debugfs_create_devm_seqfile(dev->mt76.dev, "rdd_monitor", dir,
+ 				    mt7996_rdd_monitor);
+
++	debugfs_create_file("thermal_adc_query", 0200, dir, dev,
++			    &mt7996_thermal_adc_query_fops);
++	debugfs_create_file("thermal_adc", 0400, dir, dev,
++			    &mt7996_thermal_adc_fops);
++	debugfs_create_file("thermal_hwmon_status", 0400, dir, dev,
++			    &mt7996_thermal_hwmon_status_fops);
++
+ 	dev->debugfs_dir = dir;
+
+ 	return 0;
+@@ -1433,10 +1598,51 @@ mt7996_queues_show(struct seq_file *s, void *data)
+
+ DEFINE_SHOW_ATTRIBUTE(mt7996_queues);
+
++static int
++mt7996_sta_ba_status_show(struct seq_file *s, void *data)
++{
++	struct ieee80211_sta *sta = s->private;
++	struct mt7996_sta *msta = (struct mt7996_sta *)sta->drv_priv;
++	struct mt7996_dev *dev = msta->dev;
++	int tid;
++
++	if (!dev)
++		return -EINVAL;
++
++	mutex_lock(&dev->mt76.mutex);
++
++	seq_puts(s, "Cached STA BA state (per-TID):\n");
++	seq_printf(s, "TX BA mask: 0x%04x\n", msta->ba_tx_mask);
++	for (tid = 0; tid < IEEE80211_NUM_TIDS; tid++) {
++		if (!(msta->ba_tx_mask & BIT(tid)))
++			continue;
++		seq_printf(s, "  tid %2d: buf_size=%u amsdu=%u\n",
++			   tid, msta->ba_tx[tid].buf_size,
++			   msta->ba_tx[tid].amsdu);
++	}
++
++	seq_printf(s, "RX BA mask: 0x%04x\n", msta->ba_rx_mask);
++	for (tid = 0; tid < IEEE80211_NUM_TIDS; tid++) {
++		if (!(msta->ba_rx_mask & BIT(tid)))
++			continue;
++		seq_printf(s, "  tid %2d: start_ssn=%u buf_size=%u\n",
++			   tid, msta->ba_rx[tid].ssn,
++			   msta->ba_rx[tid].buf_size);
++	}
++
++	mutex_unlock(&dev->mt76.mutex);
++
++	return 0;
++}
++
++DEFINE_SHOW_ATTRIBUTE(mt7996_sta_ba_status);
++
+ void mt7996_sta_add_debugfs(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+ 			    struct ieee80211_sta *sta, struct dentry *dir)
+ {
+ 	debugfs_create_file("hw-queues", 0400, dir, sta, &mt7996_queues_fops);
++	debugfs_create_file("ba_status", 0400, dir, sta,
++			    &mt7996_sta_ba_status_fops);
+ }
+
+ static struct mt7996_phy *
+@@ -1465,15 +1671,14 @@ static ssize_t mt7996_link_sta_fixed_rate_set(struct file *file,
+ #define LONG_PREAMBLE 1
+ 	struct ieee80211_link_sta *link_sta = file->private_data;
+ 	struct mt7996_sta *msta = (struct mt7996_sta *)link_sta->sta->drv_priv;
+-	struct mt7996_phy *link_phy = mt7996_link_sta_phy(link_sta);
+ 	struct mt7996_sta_link *msta_link;
+ 	struct ra_rate phy = {};
+-	struct mt7996_dev *dev;
++	struct mt7996_dev *dev = msta->dev;
+ 	char buf[100];
+ 	int ret;
+ 	u16 gi, ltf;
+
+-	if (!link_phy)
++	if (!dev)
+ 		return -EINVAL;
+
+ 	if (count >= sizeof(buf))
+@@ -1498,7 +1703,6 @@ static ssize_t mt7996_link_sta_fixed_rate_set(struct file *file,
+ 	 * spe - off: 0, on: 1
+ 	 * ltf - 1xltf: 0, 2xltf: 1, 4xltf: 2
+ 	 */
+-	dev = link_phy->dev;
+ 	if (sscanf(buf, "%hhu %hhu %hhu %hhu %hu %hhu %hhu %hhu %hhu %hu",
+ 		   &phy.mode, &phy.bw, &phy.mcs, &phy.nss, &gi,
+ 		   &phy.preamble, &phy.stbc, &phy.ldpc, &phy.spe, &ltf) != 10) {
+diff --git a/mt7996/init.c b/mt7996/init.c
+index c0003f77..5c598f2f 100644
+--- a/mt7996/init.c
++++ b/mt7996/init.c
+@@ -111,6 +111,128 @@ static const struct wiphy_iftype_ext_capab iftypes_ext_capa[] = {
+ 	},
+ };
+
++static bool mt7996_thermal_query_blocked(struct mt7996_phy *phy)
++{
++	struct mt7996_dev *dev = phy->dev;
++
++	return !test_bit(MT76_STATE_MCU_RUNNING, &dev->mphy.state) ||
++	       test_bit(MT76_MCU_RESET, &dev->mphy.state) ||
++	       test_bit(MT76_RESTART, &dev->mphy.state) ||
++	       test_bit(MT76_RESET, &phy->mt76->state) ||
++	       dev->recovery.hw_full_reset ||
++	       dev->recovery.restart;
++}
++
++void mt7996_thermal_cache_reset(struct mt7996_dev *dev)
++{
++	struct mt7996_phy *phy;
++	unsigned long flags;
++
++	/* Thermal locks are initialized before hw_init_done is published. */
++	if (!dev->recovery.hw_init_done)
++		return;
++
++	mt7996_for_each_phy(dev, phy) {
++		spin_lock_irqsave(&phy->thermal_lock, flags);
++		phy->thermal_cache.valid = false;
++		phy->thermal_cache.generation++;
++		phy->thermal_cache.invalidations++;
++		spin_unlock_irqrestore(&phy->thermal_lock, flags);
++	}
++}
++
++static bool mt7996_thermal_cached(struct mt7996_phy *phy, int *temperature)
++{
++	struct mt7996_thermal_cache *cache = &phy->thermal_cache;
++
++	if (mt7996_thermal_query_blocked(phy)) {
++		if (cache->valid) {
++			cache->valid = false;
++			cache->generation++;
++			cache->invalidations++;
++		}
++		cache->busy_state++;
++		cache->last_read = MT7996_THERMAL_READ_STATE_BUSY;
++		*temperature = -EBUSY;
++		return true;
++	}
++	if (!cache->valid || !time_before(jiffies, cache->expiry))
++		return false;
++
++	*temperature = cache->result;
++	if (*temperature < 0) {
++		cache->backoff_hits++;
++		cache->last_read = MT7996_THERMAL_READ_BACKOFF;
++	} else {
++		cache->cache_hits++;
++		cache->last_read = MT7996_THERMAL_READ_CACHE;
++	}
++	return true;
++}
++
++static int mt7996_thermal_get_temperature(struct mt7996_phy *phy)
++{
++	struct mt7996_thermal_cache *cache = &phy->thermal_cache;
++	struct mt7996_dev *dev = phy->dev;
++	unsigned long flags;
++	u32 generation;
++	int temperature;
++	bool done;
++
++	spin_lock_irqsave(&phy->thermal_lock, flags);
++	cache->reads++;
++	done = mt7996_thermal_cached(phy, &temperature);
++	spin_unlock_irqrestore(&phy->thermal_lock, flags);
++	if (done)
++		return temperature;
++
++	if (!mutex_trylock(&dev->mt76.mutex)) {
++		/* A concurrent reader may have filled the cache since our first check. */
++		spin_lock_irqsave(&phy->thermal_lock, flags);
++		if (!mt7996_thermal_cached(phy, &temperature)) {
++			cache->busy_lock++;
++			cache->last_read = MT7996_THERMAL_READ_LOCK_BUSY;
++			temperature = -EBUSY;
++		}
++		spin_unlock_irqrestore(&phy->thermal_lock, flags);
++		return temperature;
++	}
++
++	spin_lock_irqsave(&phy->thermal_lock, flags);
++	done = mt7996_thermal_cached(phy, &temperature);
++	generation = cache->generation;
++	if (!done)
++		cache->queries++;
++	spin_unlock_irqrestore(&phy->thermal_lock, flags);
++	if (done)
++		goto out;
++
++	temperature = mt7996_mcu_get_temperature(phy);
++	spin_lock_irqsave(&phy->thermal_lock, flags);
++	if (generation != cache->generation || mt7996_thermal_query_blocked(phy)) {
++		/* Never publish an in-flight response across a recovery boundary. */
++		cache->valid = false;
++		cache->query_discarded++;
++		cache->busy_state++;
++		cache->last_read = MT7996_THERMAL_READ_STATE_BUSY;
++		temperature = -EBUSY;
++	} else {
++		cache->result = temperature;
++		cache->updated = jiffies;
++		cache->expiry = jiffies + (temperature < 0 ? 30 * HZ : 5 * HZ);
++		cache->valid = true;
++		cache->last_read = MT7996_THERMAL_READ_QUERY;
++		if (temperature < 0)
++			cache->query_errors++;
++		else
++			cache->query_success++;
++	}
++	spin_unlock_irqrestore(&phy->thermal_lock, flags);
++out:
++	mutex_unlock(&dev->mt76.mutex);
++	return temperature;
++}
++
+ static ssize_t mt7996_thermal_temp_show(struct device *dev,
+ 					struct device_attribute *attr,
+ 					char *buf)
+@@ -118,13 +240,12 @@ static ssize_t mt7996_thermal_temp_show(struct device *dev,
+ 	struct mt7996_phy *phy = dev_get_drvdata(dev);
+ 	int i = to_sensor_dev_attr(attr)->index;
+ 	int temperature;
+-	int ret;
+
+ 	switch (i) {
+ 	case 0:
+-		ret = mt7996_mcu_get_temperature(phy, &temperature);
+-		if (ret)
+-			return ret;
++		temperature = mt7996_thermal_get_temperature(phy);
++		if (temperature < 0)
++			return temperature;
+ 		/* display in millidegree celcius */
+ 		return sprintf(buf, "%d\n", temperature * 1000);
+ 	case 1:
+@@ -133,6 +254,8 @@ static ssize_t mt7996_thermal_temp_show(struct device *dev,
+ 			       phy->throttle_temp[i - 1] * 1000);
+ 	case 3:
+ 		return sprintf(buf, "%hhu\n", phy->throttle_state);
++	case 4:
++		return sprintf(buf, "wifi_adc_band%u\n", phy->mt76->band_idx);
+ 	default:
+ 		return -EINVAL;
+ 	}
+@@ -174,12 +297,14 @@ static ssize_t mt7996_thermal_temp_store(struct device *dev,
+ }
+
+ static SENSOR_DEVICE_ATTR_RO(temp1_input, mt7996_thermal_temp, 0);
++static SENSOR_DEVICE_ATTR_RO(temp1_label, mt7996_thermal_temp, 4);
+ static SENSOR_DEVICE_ATTR_RW(temp1_crit, mt7996_thermal_temp, 1);
+ static SENSOR_DEVICE_ATTR_RW(temp1_max, mt7996_thermal_temp, 2);
+ static SENSOR_DEVICE_ATTR_RO(throttle1, mt7996_thermal_temp, 3);
+
+ static struct attribute *mt7996_hwmon_attrs[] = {
+ 	&sensor_dev_attr_temp1_input.dev_attr.attr,
++	&sensor_dev_attr_temp1_label.dev_attr.attr,
+ 	&sensor_dev_attr_temp1_crit.dev_attr.attr,
+ 	&sensor_dev_attr_temp1_max.dev_attr.attr,
+ 	&sensor_dev_attr_throttle1.dev_attr.attr,
+@@ -263,6 +388,8 @@ static int mt7996_thermal_init(struct mt7996_phy *phy)
+ 	struct device *hwmon;
+ 	const char *name;
+
++	spin_lock_init(&phy->thermal_lock);
++
+ 	name = devm_kasprintf(&wiphy->dev, GFP_KERNEL, "mt7996_%s.%d",
+ 			      wiphy_name(wiphy), phy->mt76->band_idx);
+ 	if (!name)
+@@ -1319,6 +1446,7 @@ static void mt7996_stop_hardware(struct mt7996_dev *dev)
+ 	cancel_work_sync(&dev->reset_work);
+ 	mt7996_dma_rx_napi_disable(dev);
+ 	mt7996_mcu_exit(dev);
++	mt7996_pci_stop_irqs(dev);
+ 	cancel_work_sync(&dev->reconf_work);
+ 	cancel_work_sync(&dev->attlm_work);
+ 	hrtimer_cancel(&dev->cntdwn_timer);
+@@ -1329,7 +1457,6 @@ static void mt7996_stop_hardware(struct mt7996_dev *dev)
+ 	if (mt7996_has_hwrro(dev) &&
+ 	    !mtk_wed_device_active(&dev->mt76.mmio.wed))
+ 		mt7996_rro_msdu_page_map_free(dev);
+-	tasklet_disable(&dev->mt76.irq_tasklet);
+ 	mt7996_wed_rro_free(dev);
+ }
+
+diff --git a/mt7996/mac.c b/mt7996/mac.c
+index 5e55f8c7..8afb12e6 100644
+--- a/mt7996/mac.c
++++ b/mt7996/mac.c
+@@ -629,17 +629,13 @@ mt7996_mac_fill_rx(struct mt7996_dev *dev, enum mt76_rxq_id q,
+ 		if (rxd1 & MT_RXD1_NORMAL_GROUP_4)
+ 			status->no_flow_learn =
+ 				mt7996_mac_rx_no_flow_learn(fc, qos_ctl);
+-		mt7996_wed_check_ppe(dev, &dev->mt76.q_rx[q], msta, skb,
+-				     *info);
+-		if (msta && msta->vif &&
+-		    mt76_queue_is_npu_rx(&dev->mt76.q_rx[q])) {
+-			struct ieee80211_vif *vif;
+-
+-			vif = container_of((void *)msta->vif,
+-					   struct ieee80211_vif, drv_priv);
+-			skb->dev = ieee80211_vif_to_wdev(vif)->netdev;
+-		}
+-		mt76_npu_check_ppe(&dev->mt76, skb, *info);
++		if (mt76_queue_is_npu_rx(&dev->mt76.q_rx[q]))
++			mt76_npu_rx_info(&dev->mt76, skb, *info,
++					!status->no_flow_learn && msta &&
++					msta->vif && status->wcid->sta);
++		else
++			mt7996_wed_check_ppe(dev, &dev->mt76.q_rx[q], msta,
++					     skb, *info);
+ 	}
+
+ 	if (rxv && !(status->flag & RX_FLAG_8023)) {
+@@ -1553,11 +1549,16 @@ mt7996_mac_tx_free(struct mt7996_dev *dev, void *data, int len)
+ 	struct mt76_wcid *wcid = NULL;
+ 	LIST_HEAD(free_list);
+ 	struct sk_buff *skb, *tmp;
+-	void *end = data + len;
++	void *end;
+ 	bool wake = false;
+ 	u16 total, count = 0;
+ 	u8 ver;
+
++	if (len < 2 * (int)sizeof(*tx_free))
++		return;
++
++	end = data + len;
++
+ 	/* clean DMA queues and unmap buffers first */
+ 	mt76_queue_tx_cleanup(dev, dev->mphy.q_tx[MT_TXQ_PSD], false);
+ 	mt76_queue_tx_cleanup(dev, dev->mphy.q_tx[MT_TXQ_BE], false);
+@@ -1579,8 +1580,9 @@ mt7996_mac_tx_free(struct mt7996_dev *dev, void *data, int len)
+ 		u32 msdu, info;
+ 		u8 i;
+
+-		if (WARN_ON_ONCE((void *)cur_info >= end))
+-			return;
++		if (WARN_ON_ONCE((void *)cur_info >= end ||
++				 end - (void *)cur_info < sizeof(*cur_info)))
++			break;
+ 		/* 1'b1: new wcid pair.
+ 		 * 1'b0: msdu_id with the same 'wcid pair' as above.
+ 		 */
+@@ -1625,7 +1627,8 @@ mt7996_mac_tx_free(struct mt7996_dev *dev, void *data, int len)
+ 			}
+ next:
+ 			/* ver 7 has a new DW with pair = 1, skip it */
+-			if (ver == 7 && ((void *)(cur_info + 1) < end) &&
++			if (ver == 7 &&
++			    end - (void *)(cur_info + 1) >= sizeof(*cur_info) &&
+ 			    (le32_to_cpu(*(cur_info + 1)) & MT_TXFREE_INFO_PAIR))
+ 				cur_info++;
+ 			continue;
+@@ -1645,7 +1648,7 @@ next:
+ 			continue;
+ 		}
+
+-		for (i = 0; i < 2; i++) {
++		for (i = 0; i < 2 && count < total; i++) {
+ 			msdu = (info >> (15 * i)) & MT_TXFREE_INFO_MSDU_ID;
+ 			if (msdu == MT_TXFREE_INFO_MSDU_ID)
+ 				continue;
+@@ -1821,9 +1824,13 @@ bool mt7996_rx_check(struct mt76_dev *mdev, void *data, int len)
+ {
+ 	struct mt7996_dev *dev = container_of(mdev, struct mt7996_dev, mt76);
+ 	__le32 *rxd = (__le32 *)data;
+-	__le32 *end = (__le32 *)&rxd[len / 4];
++	__le32 *end;
+ 	enum rx_pkt_type type;
+
++	if (len < (int)sizeof(*rxd))
++		return false;
++
++	end = (__le32 *)&rxd[len / 4];
+ 	type = le32_get_bits(rxd[0], MT_RXD0_PKT_TYPE);
+ 	if (type != PKT_TYPE_NORMAL) {
+ 		u32 sw_type = le32_get_bits(rxd[0], MT_RXD0_SW_PKT_TYPE_MASK);
+@@ -1853,10 +1860,16 @@ void mt7996_queue_rx_skb(struct mt76_dev *mdev, enum mt76_rxq_id q,
+ 			 struct sk_buff *skb, u32 *info)
+ {
+ 	struct mt7996_dev *dev = container_of(mdev, struct mt7996_dev, mt76);
+-	__le32 *rxd = (__le32 *)skb->data;
+-	__le32 *end = (__le32 *)&skb->data[skb_headlen(skb)];
++	__le32 *rxd, *end;
+ 	enum rx_pkt_type type;
+
++	if (!pskb_may_pull(skb, sizeof(*rxd))) {
++		dev_kfree_skb(skb);
++		return;
++	}
++
++	rxd = (__le32 *)skb->data;
++	end = (__le32 *)&skb->data[skb_headlen(skb)];
+ 	type = le32_get_bits(rxd[0], MT_RXD0_PKT_TYPE);
+ 	if (type != PKT_TYPE_NORMAL) {
+ 		u32 sw_type = le32_get_bits(rxd[0], MT_RXD0_SW_PKT_TYPE_MASK);
+@@ -1874,7 +1887,10 @@ void mt7996_queue_rx_skb(struct mt76_dev *mdev, enum mt76_rxq_id q,
+ 			break;
+ 		}
+
+-		mt7996_mac_tx_free(dev, skb->data, skb->len);
++		if (pskb_may_pull(skb, skb->len))
++			mt7996_mac_tx_free(dev, skb->data, skb->len);
++		else
++			mt7996_mac_tx_free(dev, skb->data, skb_headlen(skb));
+ 		napi_consume_skb(skb, 1);
+ 		break;
+ 	case PKT_TYPE_RX_EVENT:
+@@ -2521,6 +2537,12 @@ mt7996_mac_restart(struct mt7996_dev *dev)
+ 	int i, ret;
+
+ 	mt7996_wed_stop(dev);
++	/* Each attempt may follow a partially completed NPU re-init. */
++	ret = __mt7996_npu_hw_stop(dev);
++	if (ret) {
++		dev_err(mdev->dev, "NPU stop before full reset failed: %d\n", ret);
++		return ret;
++	}
+
+ 	if (dev->hif2) {
+ 		mt76_wr(dev, MT_INT1_MASK_CSR, 0x0);
+@@ -2549,6 +2571,13 @@ mt7996_mac_restart(struct mt7996_dev *dev)
+ 		    mt76_queue_is_wed_rro(&mdev->q_rx[i]))
+ 			continue;
+
++		if (mt76_npu_device_active(mdev) &&
++		    mt76_queue_is_wed_rro(&mdev->q_rx[i]))
++			continue;
++
++		if (mt76_queue_is_npu_txfree(&mdev->q_rx[i]))
++			continue;
++
+ 		if (mdev->q_rx[i].ndesc)
+ 			napi_disable(&dev->mt76.napi[i]);
+ 	}
+@@ -2565,6 +2594,13 @@ mt7996_mac_restart(struct mt7996_dev *dev)
+ 		    mt76_queue_is_wed_rro(&mdev->q_rx[i]))
+ 			continue;
+
++		if (mt76_npu_device_active(mdev) &&
++		    mt76_queue_is_wed_rro(&mdev->q_rx[i]))
++			continue;
++
++		if (mt76_queue_is_npu_txfree(&mdev->q_rx[i]))
++			continue;
++
+ 		if (mdev->q_rx[i].ndesc) {
+ 			napi_enable(&dev->mt76.napi[i]);
+ 			local_bh_disable();
+@@ -2618,6 +2654,13 @@ mt7996_mac_restart(struct mt7996_dev *dev)
+ 				     MT_INT_TX_RX_DONE_EXT);
+ 	}
+
++	/* DMA reset changed the rings used by NPU and host TX alike. */
++	ret = __mt7996_npu_hw_init(dev);
++	if (ret) {
++		dev_err(mdev->dev, "NPU re-init after full reset failed: %d\n", ret);
++		goto out;
++	}
++
+ 	/* set the necessary init items */
+ 	ret = mt7996_mcu_set_eeprom(dev);
+ 	if (ret)
+@@ -2667,6 +2710,11 @@ out:
+ 	return ret;
+ }
+
++struct mt7996_reset_stations {
++	struct mt7996_dev *dev;
++	struct list_head retired;
++};
++
+ static void
+ mt7996_mac_sta_airtime_clear_iter(void *data, struct ieee80211_sta *sta)
+ {
+@@ -2693,7 +2741,8 @@ static void
+ mt7996_mac_reset_sta_iter(void *data, struct ieee80211_sta *sta)
+ {
+ 	struct mt7996_sta *msta = (struct mt7996_sta *)sta->drv_priv;
+-	struct mt7996_dev *dev = data;
++	struct mt7996_reset_stations *reset = data;
++	struct mt7996_dev *dev = reset->dev;
+ 	int i;
+
+ 	for (i = 0; i < ARRAY_SIZE(msta->link); i++) {
+@@ -2707,7 +2756,7 @@ mt7996_mac_reset_sta_iter(void *data, struct ieee80211_sta *sta)
+ 			msta_link->epcs = false;
+ 			WRITE_ONCE(msta_link->twt.btwt_mask, 0);
+ 		}
+-		mt7996_mac_sta_remove_link(dev, sta, i, true);
++		mt7996_mac_sta_remove_link(dev, sta, i, &reset->retired);
+ 	}
+ 	msta->epcs_resync = false;
+
+@@ -2811,6 +2860,10 @@ mt7996_mac_reset_vif_iter(void *data, u8 *mac, struct ieee80211_vif *vif)
+ static void
+ mt7996_mac_full_reset(struct mt7996_dev *dev)
+ {
++	struct mt7996_reset_stations reset = {
++		.dev = dev,
++		.retired = LIST_HEAD_INIT(reset.retired),
++	};
+ 	struct ieee80211_hw *hw = mt76_hw(dev);
+ 	struct mt7996_twt_flow *flow, *tmp;
+ 	struct mt7996_phy *phy;
+@@ -2858,16 +2911,7 @@ mt7996_mac_full_reset(struct mt7996_dev *dev)
+ 	dev->mld_idx_mask = 0;
+ 	dev->mld_remap_idx_mask = 0;
+
+-	ieee80211_iterate_stations_atomic(hw, mt7996_mac_reset_sta_iter, dev);
+-	mt76_reset_device(&dev->mt76);
+-	ieee80211_iterate_active_interfaces_atomic(hw,
+-						   IEEE80211_IFACE_SKIP_SDATA_NOT_IN_DRIVER,
+-						   mt7996_mac_reset_vif_iter, dev);
+-
+-	spin_lock_bh(&dev->mt76.sta_poll_lock);
+-	while (!list_empty(&dev->sta_rc_list))
+-		list_del_init(dev->sta_rc_list.next);
+-	spin_unlock_bh(&dev->mt76.sta_poll_lock);
++	ieee80211_iterate_stations_atomic(hw, mt7996_mac_reset_sta_iter, &reset);
+
+ 	list_for_each_entry_safe(flow, tmp, &dev->twt_list, list) {
+ 		struct mt7996_sta_link *msta_link;
+@@ -2880,6 +2924,19 @@ mt7996_mac_full_reset(struct mt7996_dev *dev)
+ 	}
+ 	dev->twt.table_mask = 0;
+ 	dev->twt.n_agrt = 0;
++
++	/* TWT flows are embedded in station links. */
++	mt7996_mac_sta_free_links(dev, &reset.retired);
++	mt76_reset_device(&dev->mt76);
++	ieee80211_iterate_active_interfaces_atomic(hw,
++						   IEEE80211_IFACE_SKIP_SDATA_NOT_IN_DRIVER,
++						   mt7996_mac_reset_vif_iter, dev);
++
++	spin_lock_bh(&dev->mt76.sta_poll_lock);
++	while (!list_empty(&dev->sta_rc_list))
++		list_del_init(dev->sta_rc_list.next);
++	spin_unlock_bh(&dev->mt76.sta_poll_lock);
++
+ 	dev->twt.btwt_mask = 0;
+ 	memset(dev->epcs_slot, 0, sizeof(dev->epcs_slot));
+
+@@ -2984,13 +3041,16 @@ void mt7996_mac_reset_work(struct work_struct *work)
+ 	struct ieee80211_hw *hw;
+ 	struct mt7996_dev *dev;
+ 	struct mt7996_phy *phy;
+-	int i;
++	int i, ret;
+
+ 	dev = container_of(work, struct mt7996_dev, reset_work);
+ 	hw = mt76_hw(dev);
+
++restart:
++
+ 	/* chip full reset */
+ 	if (dev->recovery.restart) {
++		mt7996_thermal_cache_reset(dev);
+ 		/* disable WA/WM WDT */
+ 		mt76_clear(dev, MT_WFDMA0_MCU_HOST_INT_ENA,
+ 			   MT_MCU_CMD_WDT_MASK);
+@@ -3017,11 +3077,21 @@ void mt7996_mac_reset_work(struct work_struct *work)
+ 	if (!(READ_ONCE(dev->recovery.state) & MT_MCU_CMD_STOP_DMA))
+ 		return;
+
++	mt7996_thermal_cache_reset(dev);
++
+ 	dev_info(dev->mt76.dev,"\n%s L1 SER recovery start.",
+ 		 wiphy_name(hw->wiphy));
+
+ 	mt7996_wed_stop(dev);
+-	mt7996_npu_hw_stop(dev);
++	ret = mt7996_npu_hw_stop(dev);
++	if (ret) {
++		dev_err(dev->mt76.dev,
++			"NPU stop before L1 SER failed: %d; attempting full reset\n",
++			ret);
++		dev->recovery.restart = true;
++		goto restart;
++	}
++
+ 	ieee80211_stop_queues(mt76_hw(dev));
+
+ 	set_bit(MT76_RESET, &dev->mphy.state);
+@@ -3099,11 +3169,29 @@ void mt7996_mac_reset_work(struct work_struct *work)
+ 				     MT_INT_TX_RX_DONE_EXT);
+ 	}
+
+-	__mt7996_npu_hw_init(dev);
++	for (i = 0; i < 5; i++) {
++		if (i) {
++			msleep(200);
++			/* Quiesce any partially programmed offload state. */
++			ret = __mt7996_npu_hw_stop(dev);
++			if (ret)
++				break;
++		}
+
+-	clear_bit(MT76_MCU_RESET, &dev->mphy.state);
+-	mt7996_for_each_phy(dev, phy)
+-		clear_bit(MT76_RESET, &phy->mt76->state);
++		ret = __mt7996_npu_hw_init(dev);
++		if (!ret)
++			break;
++	}
++	if (ret) {
++		dev_err(dev->mt76.dev,
++			"NPU recovery after L1 SER failed: %d; attempting full reset\n",
++			ret);
++		dev->recovery.restart = true;
++	} else {
++		clear_bit(MT76_MCU_RESET, &dev->mphy.state);
++		mt7996_for_each_phy(dev, phy)
++			clear_bit(MT76_RESET, &phy->mt76->state);
++	}
+
+ 	mt7996_mac_reset_napi_enable(dev);
+
+@@ -3114,6 +3202,13 @@ void mt7996_mac_reset_work(struct work_struct *work)
+ 						   mt7996_mac_reset_reconf_iter,
+ 						   dev);
+
++	/* Balance NAPI/worker state before full reset disables them again. */
++	if (ret) {
++		mutex_unlock(&dev->mt76.mutex);
++		wiphy_unlock(hw->wiphy);
++		goto restart;
++	}
++
+ 	mt7996_for_each_phy(dev, phy)
+ 		if (mt7996_mac_reset_channel_restore(phy))
+ 			bcn_restored |= BIT(phy->mt76->band_idx);
+@@ -3241,6 +3336,20 @@ out:
+ 	spin_unlock_bh(&dev->mt76.lock);
+ }
+
++void mt7996_mac_update_amsdu_stats(struct mt7996_dev *dev)
++{
++	struct mt76_mib_stats *main_mib = &dev->phy.mib;
++	int i;
++
++	/* PLE A-MSDU pack counters are device-wide and clear-on-read */
++	for (i = 0; i < ARRAY_SIZE(main_mib->tx_amsdu); i++) {
++		u32 cnt = mt76_rr(dev, MT_PLE_AMSDU_PACK_MSDU_CNT(i));
++
++		main_mib->tx_amsdu[i] += cnt;
++		main_mib->tx_amsdu_cnt += cnt;
++	}
++}
++
+ void mt7996_mac_update_stats(struct mt7996_phy *phy)
+ {
+ 	struct mt76_mib_stats *mib = &phy->mib;
+@@ -3249,6 +3358,8 @@ void mt7996_mac_update_stats(struct mt7996_phy *phy)
+ 	u32 cnt;
+ 	int i;
+
++	mt7996_mac_update_amsdu_stats(dev);
++
+ 	cnt = mt76_rr(dev, MT_MIB_RSCR1(band_idx));
+ 	mib->fcs_err_cnt += cnt;
+
+@@ -3354,12 +3465,6 @@ void mt7996_mac_update_stats(struct mt7996_phy *phy)
+ 	cnt = mt76_rr(dev, MT_MIB_BSCR17(band_idx));
+ 	mib->tx_bf_fb_cpl_cnt += cnt;
+
+-	for (i = 0; i < ARRAY_SIZE(mib->tx_amsdu); i++) {
+-		cnt = mt76_rr(dev, MT_PLE_AMSDU_PACK_MSDU_CNT(i));
+-		mib->tx_amsdu[i] += cnt;
+-		mib->tx_amsdu_cnt += cnt;
+-	}
+-
+ 	/* rts count */
+ 	cnt = mt76_rr(dev, MT_MIB_BTSCR5(band_idx));
+ 	mib->rts_cnt += cnt;
+diff --git a/mt7996/main.c b/mt7996/main.c
+index 7869aa8d..b1cfe9c9 100644
+--- a/mt7996/main.c
++++ b/mt7996/main.c
+@@ -1474,6 +1474,24 @@ mt7996_vif_cfg_changed(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+
+ 			mt7996_vif_link_bss_add(phy, vif, link_conf, link,
+ 						!!(changed & BSS_CHANGED_BSSID));
++
++			/* Trigger online calibration for DFS STA link. */
++			if (vif->type == NL80211_IFTYPE_STATION &&
++			    phy->mt76->chanctx && !phy->mt76->offchannel &&
++			    cfg80211_chandef_valid(&phy->mt76->chandef) &&
++			    cfg80211_chandef_dfs_required(hw->wiphy,
++							  &phy->mt76->chandef,
++							  NL80211_IFTYPE_AP) > 0) {
++				int err;
++
++				err = __mt7996_mcu_set_chan_info(phy,
++								 UNI_CHANNEL_SWITCH,
++								 true);
++				if (err)
++					dev_warn_ratelimited(dev->mt76.dev,
++							     "failed to trigger STA DFS calibration on band %u: %d\n",
++							     phy->mt76->band_idx, err);
++			}
+ 		}
+ 	}
+
+@@ -1741,7 +1759,7 @@ mt7996_sta_deflink_set(struct ieee80211_sta *sta, unsigned int link_id,
+ {
+ 	struct mt7996_sta *msta = (struct mt7996_sta *)sta->drv_priv;
+
+-	msta->deflink_id = link_id;
++	WRITE_ONCE(msta->deflink_id, link_id);
+ 	if (msta->seclink_id == IEEE80211_LINK_UNSPECIFIED)
+ 		msta->seclink_id = link_id;
+ 	mt76_sta_txq_wcid_set(sta, idx);
+@@ -1798,7 +1816,7 @@ mt7996_sta_deflink_release(struct mt7996_dev *dev, struct ieee80211_sta *sta,
+ 	struct mt7996_sta_link *msta_seclink;
+ 	u8 seclink_id = msta->seclink_id;
+
+-	if (msta->deflink_id != link_id)
++	if (READ_ONCE(msta->deflink_id) != link_id)
+ 		return;
+
+ 	msta->deflink_id = IEEE80211_LINK_UNSPECIFIED;
+@@ -1827,7 +1845,7 @@ u8 mt7996_sta_seclink_get(struct mt7996_dev *dev, struct mt7996_sta *msta)
+ 	struct mt7996_sta_link *msta_link;
+ 	unsigned int link_id;
+
+-	if (msta->deflink_id == IEEE80211_LINK_UNSPECIFIED)
++	if (READ_ONCE(msta->deflink_id) == IEEE80211_LINK_UNSPECIFIED)
+ 		return IEEE80211_LINK_UNSPECIFIED;
+
+ 	msta_link = mt7996_sta_link_protected(dev, msta, msta->seclink_id);
+@@ -1916,11 +1934,9 @@ mt7996_mac_sta_init_link(struct mt7996_dev *dev,
+ 		msta_link = &msta->deflink;
+ 	}
+
+-	if (msta->deflink_id == IEEE80211_LINK_UNSPECIFIED)
+-		mt7996_sta_deflink_set(sta, link_id, idx);
+-
+ 	INIT_LIST_HEAD(&msta_link->rc_list);
+ 	INIT_LIST_HEAD(&msta_link->wcid.poll_list);
++	INIT_LIST_HEAD(&msta_link->retired);
+ 	msta_link->sta = msta;
+ 	msta_link->connected = false;
+ 	msta_link->wcid.tx_info = 0;
+@@ -1941,15 +1957,51 @@ mt7996_mac_sta_init_link(struct mt7996_dev *dev,
+ 	msta_link->airtime_tx = 0;
+ 	msta_link->airtime_rx = 0;
+
++	mt76_wcid_init(&msta_link->wcid, phy->mt76->band_idx);
+ 	rcu_assign_pointer(msta->link[link_id], msta_link);
+-
+ 	rcu_assign_pointer(dev->mt76.wcid[idx], &msta_link->wcid);
+-	mt76_wcid_init(&msta_link->wcid, phy->mt76->band_idx);
++	if (READ_ONCE(msta->deflink_id) == IEEE80211_LINK_UNSPECIFIED)
++		mt7996_sta_deflink_set(sta, link_id, idx);
+ 	mt7996_mac_sta_ps_update(dev, msta);
+
+ 	return 0;
+ }
+
++static void mt7996_mac_sta_cleanup_link(struct mt7996_dev *dev,
++					       struct mt7996_sta_link *msta_link)
++{
++	spin_lock_bh(&dev->mt76.sta_poll_lock);
++	if (!list_empty(&msta_link->wcid.poll_list))
++		list_del_init(&msta_link->wcid.poll_list);
++	if (!list_empty(&msta_link->rc_list))
++		list_del_init(&msta_link->rc_list);
++	spin_unlock_bh(&dev->mt76.sta_poll_lock);
++	mt76_wcid_cleanup(&dev->mt76, &msta_link->wcid);
++}
++
++void mt7996_mac_sta_free_links(struct mt7996_dev *dev, struct list_head *retired)
++{
++	struct mt7996_sta_link *link, *tmp;
++
++	lockdep_assert_held(&dev->mt76.mutex);
++	if (list_empty(retired))
++		return;
++
++	synchronize_rcu();
++	list_for_each_entry_safe(link, tmp, retired, retired) {
++		list_del(&link->retired);
++		mt7996_mac_sta_cleanup_link(dev, link);
++		if (link->sta_rec_active || link->sta_rec_reserved)
++			dev_warn(dev->mt76.dev,
++				 "wcid %d kept: its STA_REC was not torn down\n",
++				 link->wcid.idx);
++		else
++			mt76_wcid_mask_clear(dev->mt76.wcid_mask, link->wcid.idx);
++		if (link != &link->sta->deflink)
++			kfree(link);
++	}
++}
++
+ #define MT7996_EPCS_AIFSN_MIN	2
+
+ static void
+@@ -2103,7 +2155,7 @@ mt7996_sta_epcs_sync(struct mt7996_dev *dev, struct mt7996_sta *msta)
+
+ void mt7996_mac_sta_remove_link(struct mt7996_dev *dev,
+ 				struct ieee80211_sta *sta,
+-				unsigned int link_id, bool flush)
++				unsigned int link_id, struct list_head *retired)
+ {
+ 	struct mt7996_sta *msta = (struct mt7996_sta *)sta->drv_priv;
+ 	struct mt7996_sta_link *msta_link;
+@@ -2118,22 +2170,10 @@ void mt7996_mac_sta_remove_link(struct mt7996_dev *dev,
+ 	if (WARN_ON_ONCE(msta_link->epcs))
+ 		mt7996_sta_epcs_disable(dev, msta, msta_link);
+
+-	if (flush) {
+-		rcu_assign_pointer(msta->link[link_id], NULL);
+-		rcu_assign_pointer(dev->mt76.wcid[msta_link->wcid.idx], NULL);
+-		mt7996_mac_sta_ps_update(dev, msta);
+-	}
+-
+-	spin_lock_bh(&dev->mt76.sta_poll_lock);
+-	if (!list_empty(&msta_link->wcid.poll_list))
+-		list_del_init(&msta_link->wcid.poll_list);
+-	if (!list_empty(&msta_link->rc_list))
+-		list_del_init(&msta_link->rc_list);
+-	spin_unlock_bh(&dev->mt76.sta_poll_lock);
+-
+-	mt76_wcid_cleanup(&dev->mt76, &msta_link->wcid);
+-
+ 	if (msta_link->wcid.link_valid) {
++		mt76_npu_del_sta(&dev->mt76, msta_link->wcid.phy_idx,
++				 msta_link->wcid.idx);
++
+ 		mt7996_sta_deflink_release(dev, sta, link_id);
+ 		msta_link->wcid.link_valid = false;
+ 		/* odd TIDs leave on the default link until another link joins */
+@@ -2142,22 +2182,19 @@ void mt7996_mac_sta_remove_link(struct mt7996_dev *dev,
+ 	}
+ 	msta->tx_released_links &= ~BIT(link_id);
+
+-	if (flush) {
++	if (retired) {
+ 		struct mt7996_phy *phy =
+ 			__mt7996_phy(dev, msta_link->wcid.phy_idx);
+
+ 		if (phy)
+ 			phy->mt76->num_sta--;
+
+-		if (msta_link->sta_rec_active || msta_link->sta_rec_reserved)
+-			dev_warn(dev->mt76.dev,
+-				 "wcid %d kept: its STA_REC was not torn down\n",
+-				 msta_link->wcid.idx);
+-		else
+-			mt76_wcid_mask_clear(dev->mt76.wcid_mask,
+-					     msta_link->wcid.idx);
+-		if (msta_link != &msta->deflink)
+-			kfree_rcu(msta_link, rcu_head);
++		rcu_assign_pointer(msta->link[link_id], NULL);
++		rcu_assign_pointer(dev->mt76.wcid[msta_link->wcid.idx], NULL);
++		mt7996_mac_sta_ps_update(dev, msta);
++		list_add_tail(&msta_link->retired, retired);
++	} else {
++		mt7996_mac_sta_cleanup_link(dev, msta_link);
+ 	}
+ }
+
+@@ -2197,9 +2234,13 @@ mt7996_mac_sta_remove_links(struct mt7996_dev *dev, struct ieee80211_vif *vif,
+ 			    bool flush)
+ {
+ 	unsigned int link_id;
++	LIST_HEAD(retired);
+
+ 	for_each_set_bit(link_id, &links, IEEE80211_MLD_MAX_NUM_LINKS)
+-		mt7996_mac_sta_remove_link(dev, sta, link_id, flush);
++		mt7996_mac_sta_remove_link(dev, sta, link_id,
++					   flush ? &retired : NULL);
++
++	mt7996_mac_sta_free_links(dev, &retired);
+ }
+
+ static int
+@@ -2221,7 +2262,7 @@ mt7996_mac_sta_add_links(struct mt7996_dev *dev, struct ieee80211_vif *vif,
+ 		if (msta_link) {
+ 			msta_link->wcid.link_valid = true;
+ 			mt7996_sta_link_hdr_trans_set(msta, msta_link);
+-			if (msta->deflink_id == IEEE80211_LINK_UNSPECIFIED)
++			if (READ_ONCE(msta->deflink_id) == IEEE80211_LINK_UNSPECIFIED)
+ 				mt7996_sta_deflink_set(sta, link_id,
+ 						       msta_link->wcid.idx);
+ 			returned |= BIT(link_id);
+@@ -2282,7 +2323,7 @@ mt7996_mac_sta_add(struct mt7996_dev *dev, struct ieee80211_vif *vif,
+
+ 	mutex_lock(&dev->mt76.mutex);
+
+-	msta->deflink_id = IEEE80211_LINK_UNSPECIFIED;
++	WRITE_ONCE(msta->deflink_id, IEEE80211_LINK_UNSPECIFIED);
+ 	msta->seclink_id = IEEE80211_LINK_UNSPECIFIED;
+ 	msta->conn_state = CONN_STATE_DISCONNECT;
+ 	msta->peer_mld_links = 0;
+@@ -2290,6 +2331,7 @@ mt7996_mac_sta_add(struct mt7996_dev *dev, struct ieee80211_vif *vif,
+ 	msta->ba_tx_mask = 0;
+ 	msta->ba_rx_mask = 0;
+ 	msta->vif = mvif;
++	msta->dev = dev;
+ 	INIT_LIST_HEAD(&msta->scs_list);
+ 	err = mt7996_mac_sta_add_links(dev, vif, sta, links);
+ 	if (!err)
+@@ -3169,8 +3211,8 @@ mt7996_mac_sta_remove(struct mt7996_dev *dev, struct ieee80211_vif *vif,
+ 	WRITE_ONCE(msta_link->twt.flowid_mask, 0);
+
+ 	mt7996_mac_sta_rec_teardown(dev, vif, sta);
+-	for (i = 0; i < ARRAY_SIZE(msta->link); i++)
+-		mt7996_mac_sta_remove_link(dev, sta, i, true);
++	mt7996_mac_sta_remove_links(dev, vif, sta,
++				    GENMASK(ARRAY_SIZE(msta->link) - 1, 0), true);
+ 	mt7996_sta_scs_free(dev, msta);
+ 	mutex_unlock(&dev->mt76.mutex);
+ }
+@@ -4291,20 +4333,25 @@ int mt7996_get_et_sset_count(struct ieee80211_hw *hw,
+ 	return 0;
+ }
+
++struct mt7996_ethtool_worker_info {
++	struct mt76_ethtool_worker_info wi;
++	struct mt7996_vif *mvif;
++};
++
+ static void mt7996_ethtool_worker(void *wi_data, struct ieee80211_sta *sta)
+ {
+-	struct mt76_ethtool_worker_info *wi = wi_data;
++	struct mt7996_ethtool_worker_info *info = wi_data;
+ 	struct mt7996_sta *msta = (struct mt7996_sta *)sta->drv_priv;
+ 	struct mt7996_sta_link *msta_link;
+ 	unsigned int link_id;
+
+-	if (msta->vif->deflink.mt76.idx != wi->idx)
++	if (msta->vif != info->mvif)
+ 		return;
+
+ 	for (link_id = 0; link_id < ARRAY_SIZE(msta->link); link_id++) {
+ 		msta_link = mt7996_sta_link(msta, link_id);
+ 		if (msta_link)
+-			mt76_ethtool_worker(wi, &msta_link->wcid.stats, true);
++			mt76_ethtool_worker(&info->wi, &msta_link->wcid.stats, true);
+ 	}
+ }
+
+@@ -4315,20 +4362,48 @@ void mt7996_get_et_stats(struct ieee80211_hw *hw,
+ {
+ 	struct mt7996_dev *dev = mt7996_hw_dev(hw);
+ 	struct mt7996_vif *mvif = (struct mt7996_vif *)vif->drv_priv;
+-	struct mt7996_phy *phy = mt7996_vif_link_phy(&mvif->deflink);
+-	struct mt76_mib_stats *mib = &phy->mib;
+-	struct mt76_ethtool_worker_info wi = {
+-		.data = data,
+-		.idx = mvif->deflink.mt76.idx,
++	struct mt7996_phy *phy;
++	struct mt76_mib_stats *mib;
++	struct mt7996_ethtool_worker_info info = {
++		.wi = {
++			.data = data,
++		},
++		.mvif = mvif,
+ 	};
+ 	/* See mt7996_ampdu_stat_read_phy, etc */
+ 	int i, ei = 0;
+
+-	if (!phy)
+-		return;
+-
+ 	mutex_lock(&dev->mt76.mutex);
+
++	phy = mt7996_vif_link_phy(&mvif->deflink);
++	if (!phy) {
++		unsigned int link_id;
++
++		for (link_id = 0; link_id < ARRAY_SIZE(mvif->mt76.link); link_id++) {
++			struct mt76_vif_link *mlink;
++
++			mlink = rcu_dereference_protected(mvif->mt76.link[link_id],
++							  lockdep_is_held(&dev->mt76.mutex));
++			if (!mlink)
++				continue;
++			phy = mt7996_vif_link_phy(container_of(mlink,
++							       struct mt7996_vif_link,
++							       mt76));
++			if (phy)
++				break;
++		}
++	}
++
++	if (!phy) {
++		mt7996_mac_update_amsdu_stats(dev);
++		ei = 40;
++		for (i = 0; i < ARRAY_SIZE(dev->phy.mib.tx_amsdu); i++)
++			data[ei++] = dev->phy.mib.tx_amsdu[i];
++		mutex_unlock(&dev->mt76.mutex);
++		return;
++	}
++
++	mib = &phy->mib;
+ 	mt7996_mac_update_stats(phy);
+
+ 	data[ei++] = mib->tx_ampdu_cnt;
+@@ -4370,8 +4445,8 @@ void mt7996_get_et_stats(struct ieee80211_hw *hw,
+ 	data[ei++] = mib->tx_su_acked_mpdu_cnt;
+
+ 	/* Tx amsdu info (pack-count histogram) */
+-	for (i = 0; i < ARRAY_SIZE(mib->tx_amsdu); i++)
+-		data[ei++] = mib->tx_amsdu[i];
++	for (i = 0; i < ARRAY_SIZE(dev->phy.mib.tx_amsdu); i++)
++		data[ei++] = dev->phy.mib.tx_amsdu[i];
+
+ 	/* rx counters */
+ 	data[ei++] = mib->rx_fifo_full_cnt;
+@@ -4390,15 +4465,15 @@ void mt7996_get_et_stats(struct ieee80211_hw *hw,
+ 	data[ei++] = phy->mt76->aggr_stats[MT7996_TX_AGG_CNT_NUM - 1];
+
+ 	/* Add values for all stations owned by this vif */
+-	wi.initial_stat_idx = ei;
+-	ieee80211_iterate_stations_atomic(hw, mt7996_ethtool_worker, &wi);
++	info.wi.initial_stat_idx = ei;
++	ieee80211_iterate_stations_atomic(hw, mt7996_ethtool_worker, &info);
+
+ 	mutex_unlock(&dev->mt76.mutex);
+
+-	if (wi.sta_count == 0)
++	if (info.wi.sta_count == 0)
+ 		return;
+
+-	ei += wi.worker_stat_count;
++	ei += info.wi.worker_stat_count;
+ 	if (ei != MT7996_SSTATS_LEN)
+ 		dev_err(dev->mt76.dev, "ei: %d  MT7996_SSTATS_LEN: %d",
+ 			ei, (int)MT7996_SSTATS_LEN);
+@@ -4648,12 +4723,10 @@ mt7996_net_fill_forward_path(struct ieee80211_hw *hw,
+ 	struct mt7996_sta_link *msta_link;
+ 	struct mt7996_vif_link *link;
+ 	struct mtk_wed_device *wed;
++	u8 link_id = READ_ONCE(msta->deflink_id);
+
+-	link = mt7996_vif_link(dev, vif, msta->deflink_id);
+-	if (!link)
+-		return -EIO;
+-
+-	msta_link = mt7996_sta_link(msta, msta->deflink_id);
++	lockdep_assert_in_rcu_read_lock();
++	msta_link = mt7996_sta_link(msta, link_id);
+ 	if (!msta_link)
+ 		return -EIO;
+
+diff --git a/mt7996/mcu.c b/mt7996/mcu.c
+index 320c4ca6..182daaf3 100644
+--- a/mt7996/mcu.c
++++ b/mt7996/mcu.c
+@@ -270,6 +270,17 @@ mt7996_mcu_parse_response(struct mt76_dev *mdev, int cmd,
+ 	u32 status;
+
+ 	if (!skb) {
++		/* An optional hwmon read must not reset all APs on its own.
++		 * Keep the error visible; control-command timeouts and the MCU
++		 * watchdog still use the normal recovery path below.
++		 */
++		if (cmd & MT7996_MCU_CMD_THERMAL_QUERY) {
++			dev_warn_ratelimited(mdev->dev,
++				"Temperature query (seq %d) timeout; hwmon read failed\n",
++				seq);
++			return -ETIMEDOUT;
++		}
++
+ 		dev_err(mdev->dev, "Message %08x (seq %d) timeout\n",
+ 			cmd, seq);
+
+@@ -330,13 +341,19 @@ mt7996_mcu_set_timeout(struct mt76_dev *mdev, int cmd)
+ {
+ 	mdev->mcu.timeout = 5 * HZ;
+
++	/* Read-only telemetry uses the stock THERMAL wait. */
++	if (cmd & MT7996_MCU_CMD_THERMAL_QUERY) {
++		/* XR1710G stock's THERMAL bridge overrides its wait to 3s. */
++		mdev->mcu.timeout = 3 * HZ;
++		return;
++	}
++
+ 	if (!(cmd & __MCU_CMD_FIELD_UNI))
+ 		return;
+
+ 	switch (FIELD_GET(__MCU_CMD_FIELD_ID, cmd)) {
+ 	case MCU_UNI_CMD_THERMAL:
+ 	case MCU_UNI_CMD_TWT:
+-	case MCU_UNI_CMD_GET_MIB_INFO:
+ 		mdev->mcu.timeout = 2 * HZ;
+ 		return;
+ 	case MCU_UNI_CMD_EFUSE_CTRL:
+@@ -4321,6 +4338,7 @@ int mt7996_mcu_add_rate_ctrl(struct mt7996_dev *dev, struct mt7996_sta *msta,
+ 	if (changed & IEEE80211_RC_NSS_CHANGED)
+ 		mt7996_mcu_sta_eht_tlv(dev, skb, link_sta);
+
++
+ 	/* sta_rec_ra accommodates BW, NSS and only MCS range format
+ 	 * i.e 0-{7,8,9} for VHT.
+ 	 */
+@@ -9058,7 +9076,7 @@ int mt7996_mcu_rdd_background_enable(struct mt7996_phy *phy,
+ 	return mt7996_mcu_rdd_cmd(dev, RDD_START, rdd_idx, region);
+ }
+
+-int mt7996_mcu_set_chan_info(struct mt7996_phy *phy, u16 tag)
++int __mt7996_mcu_set_chan_info(struct mt7996_phy *phy, u16 tag, bool sta)
+ {
+ 	static const u8 ch_band[] = {
+ 		[NL80211_BAND_2GHZ] = 0,
+@@ -9110,6 +9128,8 @@ int mt7996_mcu_set_chan_info(struct mt7996_phy *phy, u16 tag)
+ 		req.switch_reason = CH_SWITCH_NORMAL;
+ 	else if (phy->mt76->offchannel || !phy->mt76->chanctx)
+ 		req.switch_reason = CH_SWITCH_SCAN_BYPASS_DPD;
++	else if (sta)
++		req.switch_reason = CH_SWITCH_NORMAL;
+ 	else if (!cfg80211_reg_can_beacon(phy->mt76->hw->wiphy, chandef,
+ 					  NL80211_IFTYPE_AP))
+ 		req.switch_reason = CH_SWITCH_DFS;
+@@ -9140,6 +9160,11 @@ int mt7996_mcu_set_chan_info(struct mt7996_phy *phy, u16 tag)
+ 	return ret;
+ }
+
++int mt7996_mcu_set_chan_info(struct mt7996_phy *phy, u16 tag)
++{
++	return __mt7996_mcu_set_chan_info(phy, tag, false);
++}
++
+ int mt7996_mcu_set_punct(struct mt7996_phy *phy)
+ {
+ 	struct cfg80211_chan_def *chandef = &phy->mt76->chandef;
+@@ -9650,54 +9675,107 @@ out:
+ 	return 0;
+ }
+
+-int mt7996_mcu_get_temperature(struct mt7996_phy *phy, int *temp)
++int mt7996_mcu_get_temperature(struct mt7996_phy *phy)
+ {
+-#define TEMPERATURE_QUERY 0
+-#define GET_TEMPERATURE 0
+-	struct {
+-		u8 _rsv[4];
++	struct mt7996_thermal_adc_result result;
++	int ret;
++
++	/* Stock CurrentTemperature uses action 0's temperature field, not
++	 * the ADC code and not the action 1 LVTS records.
++	 */
++	ret = mt7996_mcu_get_thermal_adc(phy, 0, &result);
++	if (ret)
++		return ret;
++	/* hwmon has one input per hardware band. Do not invent a die mapping
++	 * if firmware returns more than the single record verified on XR1710G.
++	 */
++	if (result.count != 1)
++		return -EPROTO;
++	if (!result.record[0].temperature && !result.record[0].adc)
++		return -ENODATA;
++	/* Bound the later degrees-to-millidegrees multiplication. */
++	if (result.record[0].temperature > INT_MAX / 1000)
++		return -ERANGE;
++
++	return result.record[0].temperature;
++}
++
++static int
++mt7996_mcu_parse_thermal_adc(const u8 *data, size_t size,
++			   struct mt7996_thermal_adc_result *result)
++{
++	u16 len;
++	unsigned int count, i;
++
++	memset(result, 0, sizeof(*result));
++	if (size < 8)
++		return -EPROTO;
++	if (get_unaligned_le16(data + 4) != 5)
++		return -EOPNOTSUPP;
+
++	len = get_unaligned_le16(data + 6);
++	if (len < 4 || len > size - 4 || (len - 4) % 12)
++		return -EPROTO;
++	count = (len - 4) / 12;
++	if (!count)
++		return -ENODATA;
++	if (count > MT7996_THERMAL_ADC_MAX_RECORDS)
++		return -EOVERFLOW;
++
++	for (i = 0; i < count; i++) {
++		const u8 *entry = data + 8 + i * 12;
++
++		result->record[i].info = get_unaligned_le32(entry);
++		result->record[i].temperature = get_unaligned_le32(entry + 4);
++		result->record[i].adc = get_unaligned_le32(entry + 8);
++	}
++	result->count = count;
++
++	return 0;
++}
++
++int mt7996_mcu_get_thermal_adc(struct mt7996_phy *phy, u8 action,
++			     struct mt7996_thermal_adc_result *result)
++{
++	struct {
++		u8 rsv[4];
+ 		__le16 tag;
+ 		__le16 len;
+-
+ 		u8 rsv1;
+ 		u8 action;
+ 		u8 band_idx;
+-		u8 rsv2;
+-	} req = {
+-		.tag = cpu_to_le16(TEMPERATURE_QUERY),
+-		.len = cpu_to_le16(sizeof(req) - 4),
+-		.action = GET_TEMPERATURE,
++		u8 rsv2[2];
++	} __packed req = {
++		.tag = cpu_to_le16(0x0d),
++		.len = cpu_to_le16(9),
++		.action = action,
+ 		.band_idx = phy->mt76->band_idx,
+ 	};
+-	struct mt7996_mcu_thermal {
+-		u8 _rsv[4];
+-
+-		__le16 tag;
+-		__le16 len;
+-
+-		__le32 rsv;
+-		__le32 temperature;
+-	} __packed * res;
+ 	struct sk_buff *skb;
+ 	int ret;
+
++	lockdep_assert_held(&phy->dev->mt76.mutex);
++	memset(result, 0, sizeof(*result));
++	if (action > 1)
++		return -EINVAL;
++
++	/* Shared by hwmon action 0 and explicit raw diagnostics. */
+ 	ret = mt76_mcu_send_and_get_msg(&phy->dev->mt76,
+ 					MCU_WM_UNI_CMD(THERMAL) |
+-					MT76_MCU_CMD_READ,
++					MT7996_MCU_CMD_THERMAL_QUERY,
+ 					&req, sizeof(req), true, &skb);
+-	if (ret)
++	if (ret) {
++		if (ret > 0) {
++			result->fw_status = ret;
++			return -EREMOTEIO;
++		}
+ 		return ret;
+-	if (skb->len < sizeof(*res)) {
+-		dev_kfree_skb(skb);
+-		return -EINVAL;
+ 	}
+
+-	res = (void *)skb->data;
+-	*temp = (s32)le32_to_cpu(res->temperature);
++	ret = mt7996_mcu_parse_thermal_adc(skb->data, skb->len, result);
+ 	dev_kfree_skb(skb);
+
+-	return 0;
++	return ret;
+ }
+
+ int mt7996_mcu_set_thermal_throttling(struct mt7996_phy *phy, u8 state)
+diff --git a/mt7996/mcu.h b/mt7996/mcu.h
+index 87a7ac99..737f495c 100644
+--- a/mt7996/mcu.h
++++ b/mt7996/mcu.h
+@@ -6,6 +6,9 @@
+ #ifndef __MT7996_MCU_H
+ #define __MT7996_MCU_H
+
++/* Host-only policy bit, never sent in on-wire MCU fields. */
++#define MT7996_MCU_CMD_THERMAL_QUERY BIT(30)
++
+ #include "../mt76_connac_mcu.h"
+
+ /* the largest len field of a command header that WA takes */
+diff --git a/mt7996/mt7996.h b/mt7996/mt7996.h
+index f1f9e066..a216ad81 100644
+--- a/mt7996/mt7996.h
++++ b/mt7996/mt7996.h
+@@ -310,10 +310,9 @@ struct mt7996_sta_link {
+ 		struct mt7996_twt_flow flow[MT7996_MAX_STA_TWT_AGRT];
+ 	} twt;
+
++	struct list_head retired;
+ 	bool epcs;
+ 	u8 epcs_slot;
+-
+-	struct rcu_head rcu_head;
+ };
+
+ #define MT7996_EPCS_SLOTS	16
+@@ -430,6 +429,7 @@ struct mt7996_sta {
+ 	bool epcs_resync;
+
+ 	struct mt7996_vif *vif;
++	struct mt7996_dev *dev;
+ };
+
+ struct mt7996_vif_link {
+@@ -632,6 +632,35 @@ struct mt7996_rro_queue_regs_emi {
+ 	} ring[MT7996_MAX_RRO_RRS_RING];
+ };
+
++enum mt7996_thermal_read_reason {
++	MT7996_THERMAL_READ_NONE,
++	MT7996_THERMAL_READ_CACHE,
++	MT7996_THERMAL_READ_BACKOFF,
++	MT7996_THERMAL_READ_QUERY,
++	MT7996_THERMAL_READ_LOCK_BUSY,
++	MT7996_THERMAL_READ_STATE_BUSY,
++};
++
++/* Protected by thermal_lock; never hold it across an MCU command. */
++struct mt7996_thermal_cache {
++	unsigned long updated;
++	unsigned long expiry;
++	int result;
++	u32 generation;
++	bool valid;
++	u8 last_read;
++	u64 reads;
++	u64 cache_hits;
++	u64 backoff_hits;
++	u64 busy_lock;
++	u64 busy_state;
++	u64 queries;
++	u64 query_success;
++	u64 query_errors;
++	u64 query_discarded;
++	u64 invalidations;
++};
++
+ struct mt7996_phy {
+ 	struct mt76_phy *mt76;
+ 	struct mt7996_dev *dev;
+@@ -643,6 +672,9 @@ struct mt7996_phy {
+ 	u8 throttle_state;
+ 	u32 throttle_temp[2]; /* 0: critical high, 1: maximum */
+
++	spinlock_t thermal_lock;
++	struct mt7996_thermal_cache thermal_cache;
++
+ 	u32 rxfilter;
+ 	u32 rts_thresh;
+ 	u64 omac_mask;
+@@ -677,7 +709,31 @@ struct mt7996_phy {
+ 	bool fw_offchannel;
+ };
+
++/* Vendor thermal/ADC records: action 0 also supplies hwmon temperature. */
++#define MT7996_THERMAL_ADC_MAX_RECORDS 16
++
++struct mt7996_thermal_adc_result {
++	u32 fw_status;
++	u8 count;
++	struct {
++		u32 info;
++		u32 temperature;
++		u32 adc;
++	} record[MT7996_THERMAL_ADC_MAX_RECORDS];
++};
++
++struct mt7996_thermal_adc_debug {
++	struct mt7996_thermal_adc_result result;
++	unsigned long queried_at;
++	unsigned long next_query;
++	int status;
++	u8 band;
++	u8 action;
++	bool queried;
++};
++
+ struct mt7996_dev {
++	struct mt7996_thermal_adc_debug thermal_adc_debug;
+ 	union { /* must be first */
+ 		struct mt76_dev mt76;
+ 		struct mt76_phy mphy;
+@@ -689,6 +745,8 @@ struct mt7996_dev {
+ 	struct mac_address radio_addrs[MT7996_MAX_RADIOS];
+
+ 	struct mt7996_hif *hif2;
++	int irq;
++	int hif2_irq;
+ 	struct mt7996_reg_desc reg;
+ 	u8 q_id[MT7996_MAX_QUEUE];
+ 	u32 q_int_mask[MT7996_MAX_QUEUE];
+@@ -1032,6 +1090,7 @@ irqreturn_t mt7996_irq_handler(int irq, void *dev_instance);
+ u64 __mt7996_get_tsf(struct ieee80211_hw *hw, struct mt7996_vif_link *link);
+ int mt7996_register_device(struct mt7996_dev *dev);
+ void mt7996_unregister_device(struct mt7996_dev *dev);
++void mt7996_pci_stop_irqs(struct mt7996_dev *dev);
+ int mt7996_global_wcid_init(struct mt7996_dev *dev);
+ int mt7996_vif_link_add(struct mt76_phy *mphy, struct ieee80211_vif *vif,
+ 			struct ieee80211_bss_conf *link_conf,
+@@ -1138,6 +1197,7 @@ int mt7996_mcu_add_rate_ctrl(struct mt7996_dev *dev, struct mt7996_sta *msta,
+ 			     struct ieee80211_vif *vif, u8 link_id,
+ 			     u32 changed);
+ int mt7996_set_channel(struct mt76_phy *mphy);
++int __mt7996_mcu_set_chan_info(struct mt7996_phy *phy, u16 tag, bool sta);
+ int mt7996_mcu_set_chan_info(struct mt7996_phy *phy, u16 tag);
+ int mt7996_mcu_set_punct(struct mt7996_phy *phy);
+ int mt7996_mcu_set_tx(struct mt7996_dev *dev, struct ieee80211_vif *vif,
+@@ -1180,7 +1240,10 @@ int mt7996_mcu_set_timing(struct mt7996_phy *phy, struct ieee80211_vif *vif,
+ 			  struct ieee80211_bss_conf *link_conf);
+ int mt7996_mcu_set_bssid_mapping_addr(struct mt76_dev *dev, u8 band_idx);
+ int mt7996_mcu_get_chan_mib_info(struct mt7996_phy *phy, bool chan_switch);
+-int mt7996_mcu_get_temperature(struct mt7996_phy *phy, int *temp);
++int mt7996_mcu_get_temperature(struct mt7996_phy *phy);
++void mt7996_thermal_cache_reset(struct mt7996_dev *dev);
++int mt7996_mcu_get_thermal_adc(struct mt7996_phy *phy, u8 action,
++			     struct mt7996_thermal_adc_result *result);
+ int mt7996_mcu_set_thermal_throttling(struct mt7996_phy *phy, u8 state);
+ int mt7996_mcu_set_thermal_protect(struct mt7996_phy *phy, bool enable);
+ int mt7996_mcu_set_txpower_sku(struct mt7996_phy *phy);
+@@ -1333,6 +1396,7 @@ void mt7996_mac_work(struct work_struct *work);
+ void mt7996_mac_reset_work(struct work_struct *work);
+ void mt7996_mac_dump_work(struct work_struct *work);
+ void mt7996_mac_sta_rc_work(struct work_struct *work);
++void mt7996_mac_update_amsdu_stats(struct mt7996_dev *dev);
+ void mt7996_mac_sta_ps_update(struct mt7996_dev *dev, struct mt7996_sta *msta);
+ void mt7996_mac_sta_ps_set(struct mt7996_dev *dev, struct mt76_wcid *wcid,
+ 			   bool ps);
+@@ -1343,7 +1407,9 @@ void mt7996_mac_twt_teardown_flow(struct mt7996_dev *dev,
+ 				  u8 flowid);
+ void mt7996_mac_sta_remove_link(struct mt7996_dev *dev,
+ 				struct ieee80211_sta *sta,
+-				unsigned int link_id, bool flush);
++				unsigned int link_id, struct list_head *retired);
++void mt7996_mac_sta_free_links(struct mt7996_dev *dev,
++			       struct list_head *retired);
+ void mt7996_sta_scs_free(struct mt7996_dev *dev, struct mt7996_sta *msta);
+ u16 mt7996_mac_sta_links(struct mt7996_dev *dev, struct ieee80211_vif *vif,
+ 			 struct ieee80211_sta *sta);
+@@ -1421,6 +1487,7 @@ void mt7996_dma_rro_start(struct mt7996_dev *dev);
+ #ifdef CONFIG_MT7996_NPU
+ int __mt7996_npu_hw_init(struct mt7996_dev *dev);
+ int mt7996_npu_hw_init(struct mt7996_dev *dev);
++int __mt7996_npu_hw_stop(struct mt7996_dev *dev);
+ int mt7996_npu_hw_stop(struct mt7996_dev *dev);
+ int mt7996_npu_rx_queues_init(struct mt7996_dev *dev);
+ #else
+@@ -1434,6 +1501,11 @@ static inline int mt7996_npu_hw_init(struct mt7996_dev *dev)
+ 	return 0;
+ }
+
++static inline int __mt7996_npu_hw_stop(struct mt7996_dev *dev)
++{
++	return 0;
++}
++
+ static inline int mt7996_npu_hw_stop(struct mt7996_dev *dev)
+ {
+ 	return 0;
+diff --git a/mt7996/npu.c b/mt7996/npu.c
+index 85353b8e..8fee175f 100644
+--- a/mt7996/npu.c
++++ b/mt7996/npu.c
+@@ -209,7 +209,8 @@ static int mt7996_npu_offload_init(struct mt7996_dev *dev,
+ 	err = mt76_npu_get_msg(npu, 0, WLAN_FUNC_GET_WAIT_NPU_VERSION,
+ 			       &val, GFP_KERNEL);
+ 	if (err) {
+-		dev_warn(dev->mt76.dev, "failed getting NPU fw version\n");
++		dev_warn(dev->mt76.dev, "failed getting NPU fw version: %d\n",
++			 err);
+ 		return err;
+ 	}
+
+@@ -597,40 +598,47 @@ int mt7996_npu_hw_init(struct mt7996_dev *dev)
+ 	return err;
+ }
+
+-int mt7996_npu_hw_stop(struct mt7996_dev *dev)
++int __mt7996_npu_hw_stop(struct mt7996_dev *dev)
+ {
++	unsigned long deadline = jiffies + msecs_to_jiffies(1000);
+ 	struct airoha_npu *npu;
+-	int i, err = 0;
+-	u32 info;
++	u32 zero = 0, info;
++	int err;
+
+-	mutex_lock(&dev->mt76.mutex);
++	lockdep_assert_held(&dev->mt76.mutex);
+
+ 	npu = rcu_dereference_protected(dev->mt76.mmio.npu, &dev->mt76.mutex);
+ 	if (!npu)
+-		goto unlock;
++		return 0;
+
+-	err = mt76_npu_send_msg(npu, 4, WLAN_FUNC_SET_WAIT_INODE_TXRX_REG_ADDR,
+-				0, GFP_KERNEL);
++	err = airoha_npu_wlan_send_msg_wait(npu, 4,
++					   WLAN_FUNC_SET_WAIT_INODE_TXRX_REG_ADDR,
++					   &zero, sizeof(zero), deadline);
+ 	if (err)
+-		goto unlock;
+-
+-	for (i = 0; i < 10; i++) {
+-		err = mt76_npu_get_msg(npu, 3, WLAN_FUNC_GET_WAIT_NPU_INFO,
+-				       &info, GFP_KERNEL);
+-		if (!err && !info)
+-			break;
++		return err;
+
+-		err = -ETIMEDOUT;
++	do {
++		err = airoha_npu_wlan_get_msg_wait(npu, 3, WLAN_FUNC_GET_WAIT_NPU_INFO,
++						  &info, sizeof(info), deadline);
++		if (err)
++			return err;
++		if (!info)
++			return airoha_npu_wlan_send_msg_wait(npu, 6,
++							    WLAN_FUNC_SET_WAIT_INODE_TXRX_REG_ADDR,
++							    &zero, sizeof(zero), deadline);
+ 		usleep_range(10000, 15000);
+-	}
++	} while (time_before(jiffies, deadline));
+
+-	if (!err)
+-		err = mt76_npu_send_msg(npu, 6,
+-					WLAN_FUNC_SET_WAIT_INODE_TXRX_REG_ADDR,
+-					0, GFP_KERNEL);
+-	else
+-		dev_err(dev->mt76.dev, "npu stop failed\n");
+-unlock:
++	dev_err(dev->mt76.dev, "npu stop failed\n");
++	return -ETIMEDOUT;
++}
++
++int mt7996_npu_hw_stop(struct mt7996_dev *dev)
++{
++	int err;
++
++	mutex_lock(&dev->mt76.mutex);
++	err = __mt7996_npu_hw_stop(dev);
+ 	mutex_unlock(&dev->mt76.mutex);
+
+ 	return err;
+diff --git a/mt7996/pci.c b/mt7996/pci.c
+index db5321a1..4d8126b5 100644
+--- a/mt7996/pci.c
++++ b/mt7996/pci.c
+@@ -195,6 +195,7 @@ static int mt7996_pci_probe(struct pci_dev *pdev,
+ 	if (ret)
+ 		goto free_wed_or_irq_vector;
+
++	dev->irq = irq;
+ 	mt76_wr(dev, MT_INT_MASK_CSR, 0);
+ 	/* master switch of PCIe interrupt enable */
+ 	mt76_wr(dev, MT_PCIE_MAC_INT_ENABLE, 0xff);
+@@ -222,6 +223,7 @@ static int mt7996_pci_probe(struct pci_dev *pdev,
+ 		if (ret)
+ 			goto free_hif2_wed_irq_vector;
+
++		dev->hif2_irq = hif2_irq;
+ 		mt76_wr(dev, MT_INT1_MASK_CSR, 0);
+ 		/* master switch of PCIe tnterrupt enable */
+ 		mt76_wr(dev, MT_PCIE1_MAC_INT_ENABLE, 0xff);
+@@ -234,8 +236,7 @@ static int mt7996_pci_probe(struct pci_dev *pdev,
+ 	return 0;
+
+ free_hif2_irq:
+-	if (dev->hif2)
+-		devm_free_irq(mdev->dev, hif2_irq, dev);
++	mt7996_pci_stop_irqs(dev);
+ free_hif2_wed_irq_vector:
+ 	if (dev->hif2) {
+ 		if (mtk_wed_device_active(&dev->mt76.mmio.wed_hif2))
+@@ -246,7 +247,8 @@ free_hif2_wed_irq_vector:
+ free_hif2:
+ 	if (dev->hif2)
+ 		put_device(dev->hif2->dev);
+-	devm_free_irq(mdev->dev, irq, dev);
++	if (dev->irq)
++		devm_free_irq(mdev->dev, irq, dev);
+ free_wed_or_irq_vector:
+ 	if (mtk_wed_device_active(&dev->mt76.mmio.wed))
+ 		mtk_wed_device_detach(&dev->mt76.mmio.wed);
+@@ -265,15 +267,33 @@ static void mt7996_hif_remove(struct pci_dev *pdev)
+ 	list_del(&hif->list);
+ }
+
++void mt7996_pci_stop_irqs(struct mt7996_dev *dev)
++{
++	clear_bit(MT76_STATE_INITIALIZED, &dev->mphy.state);
++	if (dev->hif2_irq) {
++		mt76_wr(dev, MT_PCIE1_MAC_INT_ENABLE, 0);
++		devm_free_irq(dev->mt76.dev, dev->hif2_irq, dev);
++		dev->hif2_irq = 0;
++	}
++	if (dev->irq) {
++		mt76_wr(dev, MT_PCIE_MAC_INT_ENABLE, 0);
++		devm_free_irq(dev->mt76.dev, dev->irq, dev);
++		dev->irq = 0;
++	}
++	tasklet_kill(&dev->mt76.irq_tasklet);
++}
++
+ static void mt7996_pci_remove(struct pci_dev *pdev)
+ {
+ 	struct mt76_dev *mdev;
+ 	struct mt7996_dev *dev;
++	struct mt7996_hif *hif2;
+
+ 	mdev = pci_get_drvdata(pdev);
+ 	dev = container_of(mdev, struct mt7996_dev, mt76);
+-	mt7996_put_hif2(dev->hif2);
++	hif2 = dev->hif2;
+ 	mt7996_unregister_device(dev);
++	mt7996_put_hif2(hif2);
+ }
+
+ struct pci_driver mt7996_hif_driver = {
+diff --git a/mt7996/regs.h b/mt7996/regs.h
+index 30d4b139..004e0aa8 100644
+--- a/mt7996/regs.h
++++ b/mt7996/regs.h
+@@ -638,12 +638,14 @@ enum offs_rev {
+ #define MT_INT_BAND1_RX_DONE			(MT_INT_RX(MT_RXQ_BAND1) |	\
+ 						 MT_INT_RX(MT_RXQ_BAND1_WA) |	\
+ 						 MT_INT_RX(MT_RXQ_MAIN_WA) |	\
+-						 MT_INT_RX(MT_RXQ_TXFREE_BAND0))
++						 MT_INT_RX(MT_RXQ_TXFREE_BAND0) | \
++						 MT_INT_RX(MT_RXQ_TXFREE_BAND1))
+
+ #define MT_INT_BAND2_RX_DONE			(MT_INT_RX(MT_RXQ_BAND2) |	\
+ 						 MT_INT_RX(MT_RXQ_BAND2_WA) |	\
+ 						 MT_INT_RX(MT_RXQ_MAIN_WA) |	\
+-						 MT_INT_RX(MT_RXQ_TXFREE_BAND0))
++						 MT_INT_RX(MT_RXQ_TXFREE_BAND0) | \
++						 MT_INT_RX(MT_RXQ_TXFREE_BAND2))
+
+ #define MT_INT_RRO_RX_DONE			(MT_INT_RX(MT_RXQ_RRO_BAND0) |		\
+ 						 MT_INT_RX(MT_RXQ_RRO_BAND1) |		\
+diff --git a/npu.c b/npu.c
+index 58de59ec..77f5823a 100644
+--- a/npu.c
++++ b/npu.c
+@@ -3,6 +3,7 @@
+  * Copyright (c) 2025 AIROHA Inc
+  * Author: Lorenzo Bianconi <lorenzo@kernel.org>
+  */
++#include <linux/jhash.h>
+ #include <linux/kernel.h>
+ #include <net/flow_offload.h>
+ #include <net/pkt_cls.h>
+@@ -44,6 +45,14 @@ int mt76_npu_fill_rx_queue(struct mt76_dev *dev, struct mt76_queue *q)
+ 		nframes++;
+ 	}
+
++	if (nframes) {
++		/* Hand the slots back to the NPU only once they have a new buffer,
++		 * up to the one kept free in front of the tail.
++		 */
++		dma_wmb();
++		Q_WRITE(q, dma_idx, (q->head + 1) % q->ndesc);
++	}
++
+ 	return nframes;
+ }
+
+@@ -66,8 +75,8 @@ void mt76_npu_queue_cleanup(struct mt76_dev *dev, struct mt76_queue *q)
+ 	if (q->rx_head) {
+ 		dev_kfree_skb(q->rx_head);
+ 		q->rx_head = NULL;
+-		q->pending = 0;
+ 	}
++	q->pending = 0;
+ 	spin_unlock_bh(&q->lock);
+ }
+
+@@ -82,7 +91,7 @@ static int mt76_npu_rx_process_entry(struct napi_struct *napi)
+
+ 	do {
+ 		struct mt76_queue_entry *e = &q->entry[q->tail];
+-		u32 ctrl = READ_ONCE(desc[q->tail].ctrl);
++		u32 ctrl;
+ 		int len;
+
+ 		if (!q->queued) {
+@@ -90,6 +99,7 @@ static int mt76_npu_rx_process_entry(struct napi_struct *napi)
+ 			return -EBUSY;
+ 		}
+
++		ctrl = READ_ONCE(desc[q->tail].ctrl);
+ 		if (!FIELD_GET(NPU_RX_DMA_DESC_DONE_MASK, ctrl)) {
+ 			q->pending = nframes;
+ 			return -EBUSY;
+@@ -97,8 +107,8 @@ static int mt76_npu_rx_process_entry(struct napi_struct *napi)
+
+ 		dma_rmb();
+ 		len = FIELD_GET(NPU_RX_DMA_DESC_CUR_LEN_MASK, ctrl);
+-		info = desc[q->tail].info;
+-		if (nframes == q->pending && !nframes) {
++		info = READ_ONCE(desc[q->tail].info);
++		if (!nframes) {
+ 			nframes = FIELD_GET(NPU_RX_DMA_PKT_COUNT_MASK, info);
+ 			nframes = max_t(int, nframes, 1);
+ 		}
+@@ -107,67 +117,96 @@ static int mt76_npu_rx_process_entry(struct napi_struct *napi)
+ 					e->dma_len[0],
+ 					page_pool_get_dma_dir(q->page_pool));
+
+-		if (!q->rx_head) {
++		if (unlikely(!len || len > e->dma_len[0]) ||
++		    (q->rx_head && skb_shinfo(q->rx_head)->nr_frags >= MAX_SKB_FRAGS)) {
++			dev_kfree_skb(q->rx_head);
++			q->rx_head = NULL;
++		} else if (!q->rx_head && !q->pending) {
+ 			q->rx_head = napi_build_skb(e->buf, q->buf_size);
+ 			if (!q->rx_head)
+-				return -ENOMEM;
++				goto consume;
+
+ 			__skb_put(q->rx_head, len);
+ 			skb_reset_mac_header(q->rx_head);
+ 			skb_mark_for_recycle(q->rx_head);
+-		} else {
+-			struct skb_shared_info *shinfo = skb_shinfo(q->rx_head);
++		} else if (q->rx_head) {
+ 			struct page *page = virt_to_head_page(e->buf);
+-			int nr_frags = shinfo->nr_frags;
++			int nr_frags = skb_shinfo(q->rx_head)->nr_frags;
+
+-			if (nr_frags < ARRAY_SIZE(shinfo->frags))
+-				skb_add_rx_frag(q->rx_head, nr_frags, page,
+-						e->buf - page_address(page),
+-						len, q->buf_size);
++			skb_add_rx_frag(q->rx_head, nr_frags, page,
++					e->buf - page_address(page),
++					len, q->buf_size);
+ 		}
+
++consume:
++		if (!q->rx_head)
++			mt76_put_page_pool_buf(e->buf, false);
++		e->buf = NULL;
+ 		q->tail = (q->tail + 1) % q->ndesc;
+ 		q->queued--;
+-	} while (--nframes > 0);
+-
+-	dev->drv->rx_skb(dev, qid, q->rx_head, &info);
+-	mt76_rx_poll_complete(dev, qid, napi);
+-	q->rx_head = NULL;
+-	q->pending = 0;
++		q->pending = --nframes;
++	} while (nframes > 0);
+
+-	Q_WRITE(q, dma_idx, q->tail);
++	if (q->rx_head) {
++		dev->drv->rx_skb(dev, qid, q->rx_head, &info);
++		mt76_rx_poll_complete(dev, qid, napi);
++		q->rx_head = NULL;
++	}
+
+ 	return 0;
+ }
+
+-void mt76_npu_check_ppe(struct mt76_dev *dev, struct sk_buff *skb,
+-			u32 info)
++void mt76_npu_rx_info(struct mt76_dev *dev, struct sk_buff *skb,
++		     u32 info, bool station)
+ {
+-	struct airoha_ppe_dev *ppe_dev;
+-	u16 reason, hash;
++	struct mt76_rx_status *status = (void *)skb->cb;
++	u16 hash = FIELD_GET(NPU_RX_DMA_FOE_ID_MASK, info);
+
+-	if (!mt76_npu_device_active(dev))
++	if (!mt76_npu_device_active(dev) ||
++	    hash == FIELD_MAX(NPU_RX_DMA_FOE_ID_MASK))
+ 		return;
+
+-	rcu_read_lock();
++	skb_set_hash(skb, jhash_1word(hash, 0), PKT_HASH_TYPE_L4);
++	if (station && FIELD_GET(NPU_RX_DMA_CRSN_MASK, info) ==
++	    PPE_CPU_REASON_HIT_UNBIND_RATE_REACHED)
++		status->npu_foe = hash + 1;
++}
++EXPORT_SYMBOL_GPL(mt76_npu_rx_info);
+
+-	ppe_dev = rcu_dereference(dev->mmio.ppe_dev);
+-	if (!ppe_dev)
+-		goto out;
++void mt76_npu_check_ppe(struct mt76_dev *dev, struct sk_buff *skb, u16 hash)
++{
++	struct airoha_ppe_dev *ppe_dev;
++	struct wireless_dev *wdev = skb->dev ? skb->dev->ieee80211_ptr : NULL;
+
+-	hash = FIELD_GET(NPU_RX_DMA_FOE_ID_MASK, info);
+-	skb_set_hash(skb, hash, PKT_HASH_TYPE_L4);
++	if (!wdev || !skb_mac_header_was_set(skb) ||
++	    (wdev->iftype != NL80211_IFTYPE_AP &&
++	     wdev->iftype != NL80211_IFTYPE_AP_VLAN))
++		return;
+
+-	reason = FIELD_GET(NPU_RX_DMA_CRSN_MASK, info);
+-	if (reason == PPE_CPU_REASON_HIT_UNBIND_RATE_REACHED) {
+-		skb_set_mac_header(skb, 0);
++	rcu_read_lock();
++	ppe_dev = rcu_dereference(dev->mmio.ppe_dev);
++	if (ppe_dev && mt76_npu_device_active(dev))
+ 		airoha_ppe_dev_check_skb(ppe_dev, skb, hash, true);
+-	}
+-out:
+ 	rcu_read_unlock();
+ }
+ EXPORT_SYMBOL_GPL(mt76_npu_check_ppe);
+
++void mt76_npu_del_sta(struct mt76_dev *dev, int band_idx, u16 wcid_idx)
++{
++	struct airoha_npu *npu;
++
++	rcu_read_lock();
++
++	npu = rcu_dereference(dev->mmio.npu);
++	if (npu)
++		mt76_npu_send_msg(npu, band_idx,
++				  WLAN_FUNC_SET_WAIT_DEL_STA,
++				  wcid_idx, GFP_ATOMIC);
++
++	rcu_read_unlock();
++}
++EXPORT_SYMBOL_GPL(mt76_npu_del_sta);
++
+ static int mt76_npu_rx_poll(struct napi_struct *napi, int budget)
+ {
+ 	struct mt76_dev *dev = mt76_priv(napi->dev);

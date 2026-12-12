@@ -5,14 +5,6 @@ define Build/an7583-preloader
   cat $(STAGING_DIR_IMAGE)/an7583_$1-bl2.fip >> $@
 endef
 
-define Build/an7583-bl31-uboot
-  $(STAGING_DIR_HOST)/bin/fiptool create \
-		--soc-fw $(STAGING_DIR_IMAGE)/an7583-bl31.lzma \
-		--nt-fw $(STAGING_DIR_IMAGE)/an7583_$1-u-boot.lzma \
-		$(STAGING_DIR_IMAGE)/an7583_$1-bl31-u-boot.fip
-  cat $(STAGING_DIR_IMAGE)/an7583_$1-bl31-u-boot.fip >> $@
-endef
-
 define Device/FitImageLzma
   KERNEL_SUFFIX := -uImage.itb
   KERNEL = kernel-bin | lzma | \
@@ -31,8 +23,7 @@ define Device/airoha_an7583-evb-multievb
   IMAGE/sysupgrade.bin := append-kernel | pad-to 128k | append-rootfs | \
 	pad-rootfs | append-metadata
   ARTIFACT/preloader.bin := an7583-preloader rfb
-  ARTIFACT/bl31-uboot.fip := an7583-bl31-uboot rfb
-  ARTIFACTS := preloader.bin bl31-uboot.fip
+  ARTIFACTS := preloader.bin
 endef
 TARGET_DEVICES += airoha_an7583-evb-multievb
 
@@ -74,8 +65,7 @@ define Device/nokia_xg-040g-mf-ubi
 	fit gzip $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb external-static-with-rootfs | \
 	append-metadata
   DEVICE_PACKAGES += fitblk
-  ARTIFACT/bl31-uboot.fip := an7583-bl31-uboot nokia_xg-040g-mf
   ARTIFACT/preloader.bin := an7583-preloader nokia_xg-040g-mf
-  ARTIFACTS := bl31-uboot.fip preloader.bin
+  ARTIFACTS := preloader.bin
 endef
 TARGET_DEVICES += nokia_xg-040g-mf-ubi

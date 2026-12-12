@@ -19,9 +19,11 @@ dma.c, init.c, and npu.c.
 
 Assisted-by: Codex:GPT-6.2-astra
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+diff --git a/mt7996/dma.c b/mt7996/dma.c
+index 055d1e3c..cb2da4c6 100644
 --- a/mt7996/dma.c
 +++ b/mt7996/dma.c
-@@ -147,6 +147,12 @@ static void mt7996_dma_config(struct mt7
+@@ -146,6 +146,12 @@ static void mt7996_dma_config(struct mt7996_dev *dev)
  				TXQ_CONFIG(2, WFDMA0, MT_INT_TX_DONE_BAND2,
  					   MT7996_TXQ_BAND2);
  			}
@@ -34,14 +36,21 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  		} else {
  			/* single pcie bn0/1:ring18 bn2:ring19 */
  			TXQ_CONFIG(0, WFDMA0, MT_INT_TX_DONE_BAND0,
-@@ -204,2 +204,3 @@ static void __mt7996_dma_prefetch(struct
+@@ -202,7 +208,8 @@ static void __mt7996_dma_prefetch(struct mt7996_dev *dev, u32 ofs)
+ 
+ 	/* Tx Data Rings */
+ 	mt76_wr(dev, MT_TXQ_EXT_CTRL(0) + ofs, PREFETCH(0x8));
 -	if (!is_mt7996(&dev->mt76) || dev->hif2)
 +	if (!is_mt7996(&dev->mt76) || dev->hif2 ||
 +	    mt76_npu_device_active(&dev->mt76))
  		mt76_wr(dev, MT_TXQ_EXT_CTRL(1) + ofs, PREFETCH(0x8));
+ 	if (is_mt7996(&dev->mt76))
+ 		mt76_wr(dev, MT_TXQ_EXT_CTRL(2) + ofs, PREFETCH(0x8));
+diff --git a/mt7996/init.c b/mt7996/init.c
+index 8111314f..c7c7662a 100644
 --- a/mt7996/init.c
 +++ b/mt7996/init.c
-@@ -825,7 +825,8 @@ static int mt7996_register_phy(struct mt
+@@ -782,7 +782,8 @@ static int mt7996_register_phy(struct mt7996_dev *dev, enum mt76_band_id band)
  	mt7996_init_wiphy_band(mphy->hw, phy);
  
  	if (is_mt7996(&dev->mt76) &&
@@ -51,6 +60,8 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	     (band == MT_BAND2 && mt76_npu_device_active(&dev->mt76)))) {
  		int i;
  
+diff --git a/mt7996/npu.c b/mt7996/npu.c
+index 9703347d..85353b8e 100644
 --- a/mt7996/npu.c
 +++ b/mt7996/npu.c
 @@ -7,6 +7,7 @@
@@ -61,7 +72,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  
  static int mt7992_npu_txrx_offload_init(struct mt7996_dev *dev,
  					struct airoha_npu *npu)
-@@ -178,7 +178,8 @@ static int mt7996_npu_txrx_offload_init(
+@@ -176,7 +177,8 @@ static int mt7996_npu_txrx_offload_init(struct mt7996_dev *dev,
  	}
  
  	/* npu tx */
@@ -71,7 +82,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	err = mt76_npu_send_msg(npu, 0, WLAN_FUNC_SET_WAIT_TX_RING_PCIE_ADDR,
  				dma_addr, GFP_KERNEL);
  	if (err) {
-@@ -187,7 +188,8 @@ static int mt7996_npu_txrx_offload_init(
+@@ -185,7 +187,8 @@ static int mt7996_npu_txrx_offload_init(struct mt7996_dev *dev,
  		return err;
  	}
  
@@ -81,9 +92,11 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	err = mt76_npu_send_msg(npu, 2, WLAN_FUNC_SET_WAIT_TX_RING_PCIE_ADDR,
  				dma_addr, GFP_KERNEL);
  	if (err) {
+diff --git a/mt7996/pci.c b/mt7996/pci.c
+index a7c23b33..db5321a1 100644
 --- a/mt7996/pci.c
 +++ b/mt7996/pci.c
-@@ -61,6 +61,23 @@ static void mt7996_put_hif2(struct mt7996_hif *hif)
+@@ -61,7 +61,24 @@ static void mt7996_put_hif2(struct mt7996_hif *hif)
  	put_device(hif->dev);
  }
  
@@ -108,7 +121,9 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 +						       bool npu_active)
  {
  	struct pci_dev *tmp_pdev;
-@@ -74,5 +91,14 @@ static struct mt7996_hif *mt7996_pci_init_hif2(struct pci_dev *pdev)
+ 
+@@ -74,6 +91,15 @@ static struct mt7996_hif *mt7996_pci_init_hif2(struct pci_dev *pdev)
+ 		tmp_pdev = pci_get_device(PCI_VENDOR_ID_MEDIATEK, MT7990_DEVICE_ID_2, NULL);
  	if (!tmp_pdev)
  		return NULL;
 +
@@ -123,21 +138,21 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	pci_dev_put(tmp_pdev);
  
  	writel(hif_idx | MT_PCIE_RECOG_ID_SEM,
-@@ -144,10 +144,13 @@ static int mt7996_pci_probe(struct pci_dev *pdev,
+@@ -143,11 +169,14 @@ static int mt7996_pci_probe(struct pci_dev *pdev,
+ 
  	mdev = &dev->mt76;
  	mt7996_wfsys_reset(dev);
-+	mt76_npu_init(mdev, pci_resource_start(pdev, 0),
-+		      pci_domain_nr(pdev->bus) ? 3 : 2);
 -	hif2 = mt7996_pci_init_hif2(pdev);
+-	dev->hif2 = hif2;
+-
+ 	mt76_npu_init(mdev, pci_resource_start(pdev, 0),
+ 		      pci_domain_nr(pdev->bus) ? 3 : 2);
 +	hif2 = mt7996_pci_init_hif2(pdev, mt76_npu_device_active(mdev));
- 	dev->hif2 = hif2;
- 
--	mt76_npu_init(mdev, pci_resource_start(pdev, 0),
--		      pci_domain_nr(pdev->bus) ? 3 : 2);
++	dev->hif2 = hif2;
++
 +	if (!dev->hif2 && is_mt7996(mdev) &&
 +	    pci_domain_nr(pdev->bus) < 2 && mt76_npu_device_active(mdev))
 +		mdev->mmio.npu_type = pci_domain_nr(pdev->bus);
  
  	ret = mt7996_mmio_wed_init(dev, pdev, false, &irq);
  	if (ret < 0)
-

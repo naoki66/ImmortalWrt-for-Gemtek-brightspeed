@@ -7,10 +7,10 @@ Encode and decode both parts of the 320 MHz sounding dimension. Limit
 Based on naoki66/ImmortalWrt-for-Pon PR #1 commit 683191feed29.
 ---
 diff --git a/mt7996/init.c b/mt7996/init.c
-index 4901c5d..6eebf14 100644
+index f0c319b9..c0003f77 100644
 --- a/mt7996/init.c
 +++ b/mt7996/init.c
-@@ -1772,6 +1772,12 @@ mt7996_init_eht_caps(struct mt7996_phy *phy, enum nl80211_band band,
+@@ -1690,6 +1690,12 @@ mt7996_init_eht_caps(struct mt7996_phy *phy, enum nl80211_band band,
  				       IEEE80211_EHT_PHY_CAP2_SOUNDING_DIM_160MHZ_MASK);
  	}
  
@@ -23,7 +23,7 @@ index 4901c5d..6eebf14 100644
  	if (band == NL80211_BAND_6GHZ) {
  		eht_cap_elem->phy_cap_info[0] |=
  			IEEE80211_EHT_PHY_CAP0_320MHZ_IN_6GHZ;
-@@ -1781,16 +1787,13 @@ mt7996_init_eht_caps(struct mt7996_phy *phy, enum nl80211_band band,
+@@ -1699,16 +1705,13 @@ mt7996_init_eht_caps(struct mt7996_phy *phy, enum nl80211_band band,
  				       IEEE80211_EHT_PHY_CAP1_BEAMFORMEE_SS_320MHZ_MASK);
  
  		eht_cap_elem->phy_cap_info[2] |=
@@ -45,10 +45,10 @@ index 4901c5d..6eebf14 100644
  		IEEE80211_EHT_PHY_CAP4_EHT_MU_PPDU_4_EHT_LTF_08_GI |
  		u8_encode_bits(min_t(int, sts - 1, 2),
 diff --git a/mt7996/mcu.c b/mt7996/mcu.c
-index d7cce51..c337b0e 100644
+index 90342768..320c4ca6 100644
 --- a/mt7996/mcu.c
 +++ b/mt7996/mcu.c
-@@ -2189,7 +2189,7 @@ mt7996_mcu_sta_bfer_eht(struct ieee80211_link_sta *link_sta,
+@@ -3680,7 +3680,7 @@ mt7996_mcu_sta_bfer_eht(struct ieee80211_link_sta *link_sta,
  				 IEEE80211_EHT_MCS_NSS_RX);
  	const struct ieee80211_eht_cap_elem_fixed *ve;
  	const struct ieee80211_sta_eht_cap *vc;
@@ -57,7 +57,7 @@ index d7cce51..c337b0e 100644
  
  	vc = mt76_connac_get_eht_phy_cap(phy->mt76, vif);
  	if (!vc)
-@@ -2223,19 +2223,20 @@ mt7996_mcu_sta_bfer_eht(struct ieee80211_link_sta *link_sta,
+@@ -3714,19 +3714,20 @@ mt7996_mcu_sta_bfer_eht(struct ieee80211_link_sta *link_sta,
  		nss_mcs = nss_mcs ? nss_mcs - 1 : 0;
  
  		bf->nrow_gt_bw80 = min_t(u8, snd_dim, sts);
