@@ -1,0 +1,33 @@
+Subject: [PATCH] wifi: mt76: mt7996: recalibrate AP after DFS CAC
+
+The mac80211 DFS_CAC_AFTER_CSA flow defers post_channel_switch until CAC
+completes. Reconfigure the active AP channel then, when the DFS channel is
+beaconable, so firmware receives CH_SWITCH_NORMAL and runs online channel
+calibration. Keep the operation under the existing mt76 mutex and skip it
+during MCU reset or if the active channel no longer matches the switch.
+
+--- a/mt7996/main.c
++++ b/mt7996/main.c
+@@ -1606,6 +1606,22 @@ mt7996_post_channel_switch(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+ 	if (phy->mt76->dfs_state != MT_DFS_STATE_CAC)
+ 		ret = mt7996_mcu_rdd_resume_tx(phy);
+ 
++	if (!ret && vif->type == NL80211_IFTYPE_AP &&
++	    cfg80211_chandef_dfs_required(hw->wiphy, chandef,
++					  NL80211_IFTYPE_AP) > 0 &&
++	    cfg80211_reg_can_beacon(hw->wiphy, chandef,
++				    NL80211_IFTYPE_AP) &&
++	    !test_bit(MT76_MCU_RESET, &dev->mphy.state) &&
++	    cfg80211_chandef_identical(&phy->mt76->chandef, chandef)) {
++		int err;
++
++		err = mt7996_set_channel(phy->mt76);
++		if (err)
++			dev_warn_ratelimited(dev->mt76.dev,
++					     "failed to recalibrate AP after DFS CAC on band %u: %d\n",
++					     phy->mt76->band_idx, err);
++	}
++
+ out:
+ 	mt7996_vif_csa_quiet_set(dev, vif, link_conf->link_id, false);
+ 	mutex_unlock(&dev->mt76.mutex);
