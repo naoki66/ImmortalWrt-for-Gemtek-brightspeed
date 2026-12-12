@@ -1,13 +1,9 @@
 #!/bin/sh
 
-. /lib/functions.sh
-
 [ "${ACTION}" = "add" ] || exit 0
-[ "$(board_name)" = 'gemtek,xr1710g' ] || exit 0
-[ -n "$(uci -q show wireless.radio2)" ] || exit 0
-[ -z "$(uci -q get wireless.radio2.tx_burst)" ] || exit 0
-[ -z "$(uci -q get wireless.radio2.tx_queue_data2_burst)" ] || exit 0
+[ -x /etc/uci-defaults/17-xr1710g-wifi-defaults ] || exit 0
 
-uci set wireless.radio2.tx_queue_data2_burst='6.0' || exit 0
-uci commit wireless || exit 0
-ubus call network reload >/dev/null 2>&1
+if /etc/uci-defaults/17-xr1710g-wifi-defaults &&
+   ubus call network reload >/dev/null 2>&1; then
+	rm -f /etc/uci-defaults/17-xr1710g-wifi-defaults
+fi

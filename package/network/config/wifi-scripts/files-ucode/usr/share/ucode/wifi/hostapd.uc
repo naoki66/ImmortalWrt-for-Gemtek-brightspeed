@@ -402,6 +402,7 @@ function device_htmode_append(config) {
 
 		if (config.band == "6g") {
 			config.stationary_ap = true;
+			set_default(config, 'tx_queue_data2_burst', '2.0');
 			append_vars(config, [ 'he_6ghz_reg_pwr_type', ]);
 		}
 

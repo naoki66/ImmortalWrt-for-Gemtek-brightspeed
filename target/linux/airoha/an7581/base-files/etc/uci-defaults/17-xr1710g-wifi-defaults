@@ -1,0 +1,54 @@
+#!/bin/sh
+
+. /lib/functions.sh
+. /lib/functions/system.sh
+
+[ "$(board_name)" = "gemtek,xr1710g" ] || exit 0
+
+config_load wireless
+
+changed=0
+found_6g=0
+failed=0
+
+set_xr1710g_radio_defaults() {
+	local cfg="$1"
+	local band tx_burst tx_queue_data2_burst
+
+	config_get band "$cfg" band
+
+	case "$band" in
+	2g)
+		uci set wireless."$cfg".country='US' || failed=1
+		;;
+	5g)
+		uci set wireless."$cfg".country='US' || failed=1
+		uci set wireless."$cfg".channel='36' || failed=1
+		uci set wireless."$cfg".htmode='EHT160' || failed=1
+		;;
+	6g)
+		found_6g=1
+		uci set wireless."$cfg".country='US' || failed=1
+		uci set wireless."$cfg".channel='37' || failed=1
+		uci set wireless."$cfg".htmode='EHT320' || failed=1
+		config_get tx_burst "$cfg" tx_burst
+		config_get tx_queue_data2_burst "$cfg" tx_queue_data2_burst
+		if [ -z "$tx_burst" ] && [ -z "$tx_queue_data2_burst" ]; then
+			uci set wireless."$cfg".tx_queue_data2_burst='6.0' || failed=1
+		fi
+		;;
+	*)
+		return 0
+		;;
+	esac
+
+	changed=1
+}
+
+config_foreach set_xr1710g_radio_defaults wifi-device
+
+[ "$failed" -eq 0 ] || exit 1
+[ "$changed" -eq 1 ] && { uci commit wireless || exit 1; }
+[ "$found_6g" -eq 1 ] || exit 1
+
+exit 0
