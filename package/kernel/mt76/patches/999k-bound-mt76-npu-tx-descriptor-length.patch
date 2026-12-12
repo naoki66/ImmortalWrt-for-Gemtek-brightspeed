@@ -1,0 +1,36 @@
+From 814b07454180e6135e0e5855bd05de9d4a9cb0a8 Mon Sep 17 00:00:00 2001
+From: Yanghan Ye <yyh94306@gmail.com>
+Date: Mon, 7 Dec 2026 17:17:57 -0800
+Subject: [PATCH] wifi: mt76: dma: reject TX frames exceeding NPU descriptor
+ length field
+
+NPU TX descriptors encode the buffer length in a 13-bit field
+(NPU_TX_DMA_DESC_LEN_MASK, max 8191 bytes). Larger frames silently
+truncate in FIELD_PREP(), corrupting the transmitted length.
+
+mt76_dma_tx_queue_skb() already linearizes NPU skbs via skb_linearize()
+earlier in the function, so after mt76_insert_hdr_pad() skb_headlen(skb)
+equals skb->len. Reject frames whose padded skb->len exceeds
+FIELD_MAX(NPU_TX_DMA_DESC_LEN_MASK) with -EMSGSIZE before DMA mapping
+when NPU offload is active.
+
+Fixes: 7fb554b1b623 ("wifi: mt76: Introduce the NPU generic layer")
+Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+
+diff --git a/dma.c b/dma.c
+index 9f9247a3..9b2c10f1 100644
+--- a/dma.c
++++ b/dma.c
+@@ -703,6 +703,12 @@ mt76_dma_tx_queue_skb(struct mt76_phy *phy, struct mt76_queue *q,
+ 	if (dev->drv->drv_flags & MT_DRV_TX_ALIGNED4_SKBS)
+ 		mt76_insert_hdr_pad(skb);
+ 
++	if (mt76_npu_device_active(dev) &&
++	    skb->len > FIELD_MAX(NPU_TX_DMA_DESC_LEN_MASK)) {
++		ret = -EMSGSIZE;
++		goto free;
++	}
++
+ 	len = skb_headlen(skb);
+ 	addr = dma_map_single(dev->dma_dev, skb->data, len, DMA_TO_DEVICE);
+ 	if (unlikely(dma_mapping_error(dev->dma_dev, addr)))

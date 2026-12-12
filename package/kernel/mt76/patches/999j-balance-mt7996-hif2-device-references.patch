@@ -1,0 +1,131 @@
+From 1921fe36552da55c8e72d46683578d357ce126e2 Mon Sep 17 00:00:00 2001
+From: Yanghan Ye <yyh94306@gmail.com>
+Date: Sat, 12 Dec 2026 12:03:39 +0800
+Subject: [PATCH] wifi: mt76: mt7996: balance HIF2 device refs on probe/remove
+
+Backport from YYH2913/mt76 commit 9bb9ace239f3835db556c2811900d33d91880c02.
+
+Save the PCI device reference separately from the devres-managed HIF.
+Use the common probe unwind and retain the local IRQ shutdown order.
+
+diff --git a/mt7996/mt7996.h b/mt7996/mt7996.h
+index cae81ea..d87e064 100644
+--- a/mt7996/mt7996.h
++++ b/mt7996/mt7996.h
+@@ -747,6 +747,7 @@ struct mt7996_dev {
+ 	struct mac_address radio_addrs[MT7996_MAX_RADIOS];
+ 
+ 	struct mt7996_hif *hif2;
++	struct device *hif2_dev;
+ 	int irq;
+ 	int hif2_irq;
+ 	struct mt7996_reg_desc reg;
+diff --git a/mt7996/pci.c b/mt7996/pci.c
+index 61e7eba..ff05b70 100644
+--- a/mt7996/pci.c
++++ b/mt7996/pci.c
+@@ -29,7 +29,7 @@ static const struct pci_device_id mt7996_hif_device_table[] = {
+ 	{ },
+ };
+ 
+-static struct mt7996_hif *mt7996_pci_get_hif2(u32 idx)
++static struct mt7996_hif *mt7996_pci_get_hif2(u32 idx, struct device **hif_dev)
+ {
+ 	struct mt7996_hif *hif;
+ 	u32 val;
+@@ -42,7 +42,7 @@ static struct mt7996_hif *mt7996_pci_get_hif2(u32 idx)
+ 		if (val != idx)
+ 			continue;
+ 
+-		get_device(hif->dev);
++		*hif_dev = get_device(hif->dev);
+ 		goto out;
+ 	}
+ 	hif = NULL;
+@@ -53,14 +53,6 @@ out:
+ 	return hif;
+ }
+ 
+-static void mt7996_put_hif2(struct mt7996_hif *hif)
+-{
+-	if (!hif)
+-		return;
+-
+-	put_device(hif->dev);
+-}
+-
+ static bool mt7996_pci_skip_hif2(struct pci_dev *pdev,
+ 				 struct pci_dev *hif2_dev, bool npu_active)
+ {
+@@ -78,7 +70,8 @@ static bool mt7996_pci_skip_hif2(struct pci_dev *pdev,
+ }
+ 
+ static struct mt7996_hif *mt7996_pci_init_hif2(struct pci_dev *pdev,
+-						       bool npu_active)
++					     bool npu_active,
++					     struct device **hif_dev)
+ {
+ 	struct pci_dev *tmp_pdev;
+ 	u32 idx;
+@@ -108,7 +101,7 @@ static struct mt7996_hif *mt7996_pci_init_hif2(struct pci_dev *pdev,
+ 	writel(idx | MT_PCIE_RECOG_ID_SEM,
+ 	       pcim_iomap_table(pdev)[0] + MT_PCIE_RECOG_ID);
+ 
+-	return mt7996_pci_get_hif2(idx);
++	return mt7996_pci_get_hif2(idx, hif_dev);
+ }
+ 
+ static int mt7996_pci_hif2_probe(struct pci_dev *pdev)
+@@ -174,7 +167,8 @@ static int mt7996_pci_probe(struct pci_dev *pdev,
+ 	mt7996_wfsys_reset(dev);
+ 	mt76_npu_init(mdev, pci_resource_start(pdev, 0),
+ 		      pci_domain_nr(pdev->bus) ? 3 : 2);
+-	hif2 = mt7996_pci_init_hif2(pdev, mt76_npu_device_active(mdev));
++	hif2 = mt7996_pci_init_hif2(pdev, mt76_npu_device_active(mdev),
++				   &dev->hif2_dev);
+ 	dev->hif2 = hif2;
+ 
+ 	if (!dev->hif2 && is_mt7996(mdev) &&
+@@ -204,7 +198,7 @@ static int mt7996_pci_probe(struct pci_dev *pdev,
+ 	mt76_wr(dev, MT_PCIE_MAC_INT_ENABLE, 0xff);
+ 
+ 	if (hif2) {
+-		hif2_dev = container_of(hif2->dev, struct pci_dev, dev);
++		hif2_dev = to_pci_dev(dev->hif2_dev);
+ 
+ 		ret = mt7996_mmio_wed_init(dev, hif2_dev, true, &hif2_irq);
+ 		if (ret < 0)
+@@ -248,8 +242,6 @@ free_hif2_wed_irq_vector:
+ 			pci_free_irq_vectors(hif2_dev);
+ 	}
+ free_hif2:
+-	if (dev->hif2)
+-		put_device(dev->hif2->dev);
+ 	if (dev->irq)
+ 		devm_free_irq(mdev->dev, irq, dev);
+ free_wed_or_irq_vector:
+@@ -258,6 +250,7 @@ free_wed_or_irq_vector:
+ 	else
+ 		pci_free_irq_vectors(pdev);
+ free_device:
++	put_device(dev->hif2_dev);
+ 	mt76_free_device(&dev->mt76);
+ 
+ 	return ret;
+@@ -292,13 +285,13 @@ static void mt7996_pci_remove(struct pci_dev *pdev)
+ {
+ 	struct mt76_dev *mdev;
+ 	struct mt7996_dev *dev;
+-	struct mt7996_hif *hif2;
++	struct device *hif2_dev;
+ 
+ 	mdev = pci_get_drvdata(pdev);
+ 	dev = container_of(mdev, struct mt7996_dev, mt76);
+-	hif2 = dev->hif2;
++	hif2_dev = dev->hif2_dev;
+ 	mt7996_unregister_device(dev);
+-	mt7996_put_hif2(hif2);
++	put_device(hif2_dev);
+ }
+ 
+ struct pci_driver mt7996_hif_driver = {

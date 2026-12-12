@@ -1,0 +1,49 @@
+From 16e6aeced0e0f336ed9f3aca7cffae1c1d13e174 Mon Sep 17 00:00:00 2001
+From: Yanghan Ye <yyh94306@gmail.com>
+Date: Sat, 12 Dec 2026 12:03:10 +0800
+Subject: [PATCH] wifi: mt76: mt7996: synchronize HIF2 index and list removal
+
+Backport from YYH2913/mt76 commit 5ec37ddc740b8d378298bfb7fdb84c78dec00268.
+
+Keep the local secondary HIF bandwidth and NPU selection policy.
+
+diff --git a/mt7996/pci.c b/mt7996/pci.c
+index 4d8126b..61e7eba 100644
+--- a/mt7996/pci.c
++++ b/mt7996/pci.c
+@@ -81,8 +81,11 @@ static struct mt7996_hif *mt7996_pci_init_hif2(struct pci_dev *pdev,
+ 						       bool npu_active)
+ {
+ 	struct pci_dev *tmp_pdev;
++	u32 idx;
+ 
+-	hif_idx++;
++	spin_lock_bh(&hif_lock);
++	idx = ++hif_idx;
++	spin_unlock_bh(&hif_lock);
+ 
+ 	tmp_pdev = pci_get_device(PCI_VENDOR_ID_MEDIATEK, MT7996_DEVICE_ID_2, NULL);
+ 	if (!tmp_pdev)
+@@ -102,10 +105,10 @@ static struct mt7996_hif *mt7996_pci_init_hif2(struct pci_dev *pdev,
+ 	}
+ 	pci_dev_put(tmp_pdev);
+ 
+-	writel(hif_idx | MT_PCIE_RECOG_ID_SEM,
++	writel(idx | MT_PCIE_RECOG_ID_SEM,
+ 	       pcim_iomap_table(pdev)[0] + MT_PCIE_RECOG_ID);
+ 
+-	return mt7996_pci_get_hif2(hif_idx);
++	return mt7996_pci_get_hif2(idx);
+ }
+ 
+ static int mt7996_pci_hif2_probe(struct pci_dev *pdev)
+@@ -264,7 +267,9 @@ static void mt7996_hif_remove(struct pci_dev *pdev)
+ {
+ 	struct mt7996_hif *hif = pci_get_drvdata(pdev);
+ 
++	spin_lock_bh(&hif_lock);
+ 	list_del(&hif->list);
++	spin_unlock_bh(&hif_lock);
+ }
+ 
+ void mt7996_pci_stop_irqs(struct mt7996_dev *dev)

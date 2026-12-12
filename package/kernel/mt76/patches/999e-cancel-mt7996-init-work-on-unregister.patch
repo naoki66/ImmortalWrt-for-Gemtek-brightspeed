@@ -1,0 +1,30 @@
+From 23945bcbc4a3616ca0a44dfaf833bb694bc3b61c Mon Sep 17 00:00:00 2001
+From: Yanghan Ye <yyh94306@gmail.com>
+Date: Wed, 9 Dec 2026 20:03:22 -0800
+Subject: [PATCH] wifi: mt76: mt7996: cancel init_work in
+ mt7996_unregister_device()
+
+mt7996_register_device() queues dev->init_work on mac80211's workqueue
+and cancels it on its own error unwind path, but
+mt7996_unregister_device() omits cancel_work_sync(&dev->init_work). A
+still-running cold-init worker can therefore overlap PHY, thermal, and
+hardware teardown when the device is removed shortly after probe.
+
+Cancel dev->init_work synchronously in mt7996_unregister_device().
+
+Fixes: 98686cd21624 ("wifi: mt76: mt7996: add driver for MediaTek Wi-Fi 7 (802.11be) devices")
+Cc: stable@vger.kernel.org
+Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+
+diff --git a/mt7996/init.c b/mt7996/init.c
+index 9632cebd..3f4ac5e6 100644
+--- a/mt7996/init.c
++++ b/mt7996/init.c
+@@ -1874,6 +1874,7 @@ void mt7996_unregister_device(struct mt7996_dev *dev)
+ 	cancel_work_sync(&dev->dump_work);
+ 	cancel_work_sync(&dev->wed_rro.work);
+ 	cancel_work_sync(&dev->reset_work);
++	cancel_work_sync(&dev->init_work);
+ 	cancel_work_sync(&dev->rc_work);
+ 	mt7996_unregister_phy(mt7996_phy3(dev));
+ 	mt7996_unregister_phy(mt7996_phy2(dev));

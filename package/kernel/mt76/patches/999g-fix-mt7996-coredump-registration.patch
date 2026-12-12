@@ -1,0 +1,121 @@
+From bcfa2b153b8a3a6a1f4792314477a7936ff3e0cc Mon Sep 17 00:00:00 2001
+From: Yanghan Ye <yyh94306@gmail.com>
+Date: Thu, 10 Dec 2026 01:43:25 -0800
+Subject: [PATCH] wifi: mt76: mt7996: fix coredump init order and memdump_buf
+ race
+
+mt7996_register_device() marked hw_init_done and queued init_work before
+mt7996_coredump_register() allocated dev->coredump.crash_data, allowing
+an early firmware crash reset to dereference a NULL crash_data pointer
+or, if hw_init_done alone is delayed past init_work, letting an early
+init_work WDT be acknowledged and dropped before recovery is armed. In
+mt7996_coredump_register(), publishing dev->coredump.crash_data before
+allocating memdump_buf leaves a dangling pointer on allocation failure.
+Finally, mt7996_coredump_build() reads the writable coredump_memdump
+module parameter twice without holding a consistent snapshot, so toggling
+it from false to true between vzalloc() and memcpy() overflows the dump
+buffer.
+
+Publish dev->coredump.crash_data only after optional memdump_buf
+allocation succeeds, snapshot mem_len once in mt7996_coredump_build(),
+and enable hw_init_done followed by queuing init_work only after both
+mt7996_init_debugfs() and mt7996_coredump_register() succeed.
+
+Fixes: e446b94c19a7 ("wifi: mt76: mt7996: add coredump support")
+Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+
+diff --git a/mt7996/coredump.c b/mt7996/coredump.c
+index be4c882b..01d52209 100644
+--- a/mt7996/coredump.c
++++ b/mt7996/coredump.c
+@@ -164,14 +164,15 @@ static struct mt7996_coredump *mt7996_coredump_build(struct mt7996_dev *dev)
+ 	struct mt7996_crash_data *crash_data = dev->coredump.crash_data;
+ 	struct mt7996_coredump *dump;
+ 	struct mt7996_coredump_mem *dump_mem;
+-	size_t len, sofar = 0, hdr_len = sizeof(*dump);
++	size_t len, mem_len, sofar = 0, hdr_len = sizeof(*dump);
+ 	unsigned char *buf;
+ 	bool exception;
+ 
+ 	len = hdr_len;
++	mem_len = READ_ONCE(coredump_memdump) ? crash_data->memdump_buf_len : 0;
+ 
+-	if (coredump_memdump && crash_data->memdump_buf_len)
+-		len += sizeof(*dump_mem) + crash_data->memdump_buf_len;
++	if (mem_len)
++		len += sizeof(*dump_mem) + mem_len;
+ 
+ 	sofar += hdr_len;
+ 
+@@ -202,11 +203,10 @@ static struct mt7996_coredump *mt7996_coredump_build(struct mt7996_dev *dev)
+ 	mt7996_coredump_fw_stack(dev, dump, exception);
+ 
+ 	/* gather memory content */
+-	if (coredump_memdump && crash_data->memdump_buf_len) {
++	if (mem_len) {
+ 		dump_mem = (struct mt7996_coredump_mem *)(buf + sofar);
+-		dump_mem->len = crash_data->memdump_buf_len;
+-		memcpy(dump_mem->data, crash_data->memdump_buf,
+-		       crash_data->memdump_buf_len);
++		dump_mem->len = mem_len;
++		memcpy(dump_mem->data, crash_data->memdump_buf, mem_len);
+ 	}
+ 
+ 	mutex_unlock(&dev->dump_mutex);
+@@ -237,21 +237,20 @@ int mt7996_coredump_register(struct mt7996_dev *dev)
+ 	if (!crash_data)
+ 		return -ENOMEM;
+ 
+-	dev->coredump.crash_data = crash_data;
+-
+-	if (coredump_memdump) {
++	if (READ_ONCE(coredump_memdump)) {
+ 		crash_data->memdump_buf_len = mt7996_coredump_get_mem_size(dev);
+-		if (!crash_data->memdump_buf_len)
+-			/* no memory content */
+-			return 0;
+-
+-		crash_data->memdump_buf = vzalloc(crash_data->memdump_buf_len);
+-		if (!crash_data->memdump_buf) {
+-			vfree(crash_data);
+-			return -ENOMEM;
++		if (crash_data->memdump_buf_len) {
++			crash_data->memdump_buf =
++				vzalloc(crash_data->memdump_buf_len);
++			if (!crash_data->memdump_buf) {
++				vfree(crash_data);
++				return -ENOMEM;
++			}
+ 		}
+ 	}
+ 
++	dev->coredump.crash_data = crash_data;
++
+ 	return 0;
+ }
+ 
+diff --git a/mt7996/init.c b/mt7996/init.c
+index 3f4ac5e6..87f0643c 100644
+--- a/mt7996/init.c
++++ b/mt7996/init.c
+@@ -1840,10 +1840,6 @@ int mt7996_register_device(struct mt7996_dev *dev)
+ 	mt7996_for_each_phy(dev, phy)
+ 		mt7996_thermal_init(phy);
+ 
+-	ieee80211_queue_work(mt76_hw(dev), &dev->init_work);
+-
+-	mt7996_set_hw_init_done(dev, true);
+-
+ 	ret = mt7996_init_debugfs(dev);
+ 	if (ret)
+ 		goto unregister;
+@@ -1852,6 +1848,9 @@ int mt7996_register_device(struct mt7996_dev *dev)
+ 	if (ret)
+ 		goto unregister;
+ 
++	mt7996_set_hw_init_done(dev, true);
++	ieee80211_queue_work(mt76_hw(dev), &dev->init_work);
++
+ 	return 0;
+ 
+ unregister:
