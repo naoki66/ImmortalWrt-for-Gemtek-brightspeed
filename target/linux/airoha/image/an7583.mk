@@ -65,7 +65,5 @@ define Device/nokia_xg-040g-mf-ubi
 	fit gzip $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb external-static-with-rootfs | \
 	append-metadata
   DEVICE_PACKAGES += fitblk
-  ARTIFACT/preloader.bin := an7583-preloader nokia_xg-040g-mf
-  ARTIFACTS := preloader.bin
 endef
 TARGET_DEVICES += nokia_xg-040g-mf-ubi

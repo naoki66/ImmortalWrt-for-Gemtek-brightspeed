@@ -18,53 +18,24 @@ define Trusted-Firmware-A/Default
   BUILD_TARGET:=airoha
   PLAT:=en7523
   HIDDEN:=y
-endef
-
-define Trusted-Firmware-A/bl2/Default
   NAME:=Airoha an7581 bl2
   ARCH:=aarch32
-  ATF_STAGE:=bl2
 endef
 
 define Trusted-Firmware-A/an7581-bl2
-  $(call Trusted-Firmware-A/bl2/Default)
   BUILD_SUBTARGET:=an7581
   SOC:=EN7581
   BUILD_DEVICES:=airoha_an7581-evb-multievb nokia_valyrian
 endef
 
 define Trusted-Firmware-A/an7583-bl2
-  $(call Trusted-Firmware-A/bl2/Default)
+  NAME:=Airoha an7583 bl2
   BUILD_SUBTARGET:=an7583
   SOC:=AN7583
-  BUILD_DEVICES:=airoha_an7583-evb-multievb \
-	nokia_xg-040g-mf-ubi
+  BUILD_DEVICES:=airoha_an7583-evb-multievb
 endef
 
-define Trusted-Firmware-A/bl31/Default
-  NAME:=Airoha an7581 bl31
-  ARCH:=aarch64
-  ATF_STAGE:=bl31
-endef
-
-define Trusted-Firmware-A/an7581-bl31
-  $(call Trusted-Firmware-A/bl31/Default)
-  BUILD_SUBTARGET:=an7581
-  SOC:=EN7581
-  BUILD_DEVICES:=airoha_an7581-evb-multievb nokia_valyrian
-endef
-
-define Trusted-Firmware-A/an7583-bl31
-  $(call Trusted-Firmware-A/bl31/Default)
-  BUILD_SUBTARGET:=an7583
-  SOC:=AN7583
-  BUILD_DEVICES:=airoha_an7583-evb-multievb \
-	nokia_xg-040g-mf-ubi
-endef
-
-TFA_TARGETS:= \
-	an7581-bl2 an7581-bl31 \
-	an7583-bl2 an7583-bl31
+TFA_TARGETS:=an7581-bl2 an7583-bl2
 
 TFA_MAKE_FLAGS= \
 	ARM32TOOLCHAIN_BASE=$(PKG_BUILD_DIR)/$(BL2_GCC_SOURCE)/bin/arm-none-eabi- \
@@ -138,10 +109,8 @@ define Host/Install
 endef
 
 define Build/Prepare
-	$(if $(filter bl2,$(ATF_STAGE)),
-		$(eval $(call Download,bl2-toolchain))
-		$(TAR) -C $(PKG_BUILD_DIR) -xf $(DL_DIR)/$(FILE)
-	)
+	$(eval $(call Download,bl2-toolchain))
+	$(TAR) -C $(PKG_BUILD_DIR) -xf $(DL_DIR)/$(FILE)
 
 	$(call Build/Prepare/Default,)
 
@@ -152,7 +121,7 @@ define Build/Prepare
 	$(TAR) -C $(PKG_BUILD_DIR) --strip-components=1 -xf $(DL_DIR)/$(FILE)
 endef
 
-define Build/Compile/bl2
+define Build/Compile
 	$(Build/Compile/Trusted-Firmware-A) clean
 	$(Build/Compile/Trusted-Firmware-A) IMAGE_BL21=1 bl2
 	$(Build/Compile/Trusted-Firmware-A) clean
@@ -161,15 +130,7 @@ define Build/Compile/bl2
 	$(Build/Compile/Trusted-Firmware-A) IMAGE_BL23=1 bl2
 endef
 
-define Build/Compile/bl31
-	$(Build/Compile/Trusted-Firmware-A) bl31
-endef
-
-define Build/Compile
-	$(call Build/Compile/$(ATF_STAGE))
-endef
-
-define Package/trusted-firmware-a/bl2/install
+define Package/trusted-firmware-a/install
 	dd if=/dev/null of=$(PKG_BUILD_DIR)/bl21.bin bs=1 count=0 seek=14336
 
 	(cd $(PKG_BUILD_DIR); $(STAGING_DIR_HOST)/bin/airoha-atf-gen-flash-table)
@@ -184,17 +145,6 @@ define Package/trusted-firmware-a/bl2/install
 		$(PKG_BUILD_DIR)/bl23.lzma \
 		$(PKG_BUILD_DIR)/flash_table.lzma \
 		$(STAGING_DIR_IMAGE)/$(BUILD_SUBTARGET)-bl2.bin
-endef
-
-define Package/trusted-firmware-a/bl31/install
-	$(INSTALL_DIR) $(STAGING_DIR_IMAGE)
-	$(STAGING_DIR_HOST)/bin/lzma e \
-		$(PKG_BUILD_DIR)/build/$(PLAT)/release/bl31.bin \
-		$(STAGING_DIR_IMAGE)/$(BUILD_SUBTARGET)-bl31.lzma
-endef
-
-define Package/trusted-firmware-a/install
-	$(call Package/trusted-firmware-a/$(ATF_STAGE)/install)
 endef
 
 $(eval $(call HostBuild))
