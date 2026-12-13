@@ -17,6 +17,10 @@ to the NPU, and wire single-HIF NPU TX queues onto WFDMA0 ring 19
 (TXQ 0 / NPU idx 2) and ring 18 (TXQ 1 / NPU idx 0) consistently across
 dma.c, init.c, and npu.c.
 
+Allow the secondary HIF to stay enabled when the NPU single-HIF path
+regresses. Select the PCIe topology at module load, before configuring
+the NPU and DMA.
+
 Assisted-by: Codex:GPT-6.2-astra
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 diff --git a/mt7996/dma.c b/mt7996/dma.c
@@ -96,7 +100,19 @@ diff --git a/mt7996/pci.c b/mt7996/pci.c
 index a7c23b33..db5321a1 100644
 --- a/mt7996/pci.c
 +++ b/mt7996/pci.c
-@@ -61,7 +61,24 @@ static void mt7996_put_hif2(struct mt7996_hif *hif)
+@@ -13,6 +13,11 @@
+ static DEFINE_SPINLOCK(hif_lock);
+ static u32 hif_idx;
+ 
++static bool npu_single_hif = true;
++module_param(npu_single_hif, bool, 0444);
++MODULE_PARM_DESC(npu_single_hif,
++		 "Allow NPU single-HIF mode when the primary link is faster");
++
+ static const struct pci_device_id mt7996_pci_device_table[] = {
+ 	{ PCI_DEVICE(PCI_VENDOR_ID_MEDIATEK, MT7996_DEVICE_ID) },
+ 	{ PCI_DEVICE(PCI_VENDOR_ID_MEDIATEK, MT7992_DEVICE_ID) },
+@@ -61,7 +66,24 @@ static void mt7996_put_hif2(struct mt7996_hif *hif)
  	put_device(hif->dev);
  }
  
@@ -106,7 +122,7 @@ index a7c23b33..db5321a1 100644
 +{
 +	u32 hif1_bw, hif2_bw;
 +
-+	if (!IS_ENABLED(CONFIG_MT7996_NPU) || !npu_active ||
++	if (!IS_ENABLED(CONFIG_MT7996_NPU) || !npu_active || !npu_single_hif ||
 +	    pdev->device != MT7996_DEVICE_ID ||
 +	    (pci_domain_nr(pdev->bus) != 0 && pci_domain_nr(pdev->bus) != 1))
 +		return false;
@@ -122,7 +138,7 @@ index a7c23b33..db5321a1 100644
  {
  	struct pci_dev *tmp_pdev;
  
-@@ -74,6 +91,15 @@ static struct mt7996_hif *mt7996_pci_init_hif2(struct pci_dev *pdev)
+@@ -74,6 +96,15 @@ static struct mt7996_hif *mt7996_pci_init_hif2(struct pci_dev *pdev)
  		tmp_pdev = pci_get_device(PCI_VENDOR_ID_MEDIATEK, MT7990_DEVICE_ID_2, NULL);
  	if (!tmp_pdev)
  		return NULL;
@@ -138,7 +154,7 @@ index a7c23b33..db5321a1 100644
  	pci_dev_put(tmp_pdev);
  
  	writel(hif_idx | MT_PCIE_RECOG_ID_SEM,
-@@ -143,11 +169,14 @@ static int mt7996_pci_probe(struct pci_dev *pdev,
+@@ -143,11 +174,14 @@ static int mt7996_pci_probe(struct pci_dev *pdev,
  
  	mdev = &dev->mt76;
  	mt7996_wfsys_reset(dev);
