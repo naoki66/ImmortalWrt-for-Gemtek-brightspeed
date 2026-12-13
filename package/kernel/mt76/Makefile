@@ -321,6 +321,10 @@ define KernelPackage/mt7921e
   AUTOLOAD:=$(call AutoProbe,mt7921e)
 endef
 
+ifeq ($(CONFIG_TARGET_airoha_an7581_DEVICE_gemtek_xr1710g),y)
+  MODPARAMS.mt7996e:=npu_single_hif=0
+endif
+
 define KernelPackage/mt7996e
   $(KernelPackage/mt76-default)
   TITLE:=MediaTek MT7996E wireless driver
