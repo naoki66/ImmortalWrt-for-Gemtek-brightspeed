@@ -1533,18 +1533,28 @@ index 7869aa8d..b1cfe9c9 100644
  	if (ei != MT7996_SSTATS_LEN)
  		dev_err(dev->mt76.dev, "ei: %d  MT7996_SSTATS_LEN: %d",
  			ei, (int)MT7996_SSTATS_LEN);
-@@ -4648,12 +4723,10 @@ mt7996_net_fill_forward_path(struct ieee80211_hw *hw,
+@@ -4646,13 +4721,21 @@ mt7996_net_fill_forward_path(struct ieee80211_hw *hw,
+-	struct mt7996_sta *msta = (struct mt7996_sta *)sta->drv_priv;
++	struct mt7996_sta *msta;
+ 	struct mt7996_dev *dev = mt7996_hw_dev(hw);
  	struct mt7996_sta_link *msta_link;
  	struct mt7996_vif_link *link;
  	struct mtk_wed_device *wed;
-+	u8 link_id = READ_ONCE(msta->deflink_id);
-
++	u8 link_id;
+ 
 -	link = mt7996_vif_link(dev, vif, msta->deflink_id);
--	if (!link)
--		return -EIO;
--
--	msta_link = mt7996_sta_link(msta, msta->deflink_id);
++	if (unlikely(!vif || !sta))
++		return -EIO;
++
++	msta = (struct mt7996_sta *)sta->drv_priv;
++	link_id = READ_ONCE(msta->deflink_id);
++
 +	lockdep_assert_in_rcu_read_lock();
++	link = mt7996_vif_link(dev, vif, link_id);
+ 	if (!link)
+ 		return -EIO;
+ 
+-	msta_link = mt7996_sta_link(msta, msta->deflink_id);
 +	msta_link = mt7996_sta_link(msta, link_id);
  	if (!msta_link)
  		return -EIO;
