@@ -52,13 +52,17 @@ diff --git a/mt7996/main.c b/mt7996/main.c
  	set_bit(MT76_STATE_RUNNING, &phy->mt76->state);
  	mt7996_mac_set_coverage_class(phy);
  
-@@ -1246,6 +1252,27 @@
+@@ -1246,6 +1252,31 @@
  
  static int mt7996_config(struct ieee80211_hw *hw, int radio_idx, u32 changed)
  {
 +	struct mt7996_dev *dev = mt7996_hw_dev(hw);
 +	struct mt7996_phy *phy;
 +	int ret;
++
++	/* mac80211 uses -1 for global configuration, not a radio. */
++	if (radio_idx == -1)
++		return 0;
 +
 +	if (radio_idx < 0 || radio_idx >= MT7996_MAX_RADIOS)
 +		return -EINVAL;

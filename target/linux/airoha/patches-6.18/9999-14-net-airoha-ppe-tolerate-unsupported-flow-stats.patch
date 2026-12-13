@@ -27,9 +27,35 @@ shared buffer is exhausted and the whole switch stops forwarding. Skip
 the diversion as well while npu->stats is NULL and leave the real egress
 in place.
 
+The EN7581 MT7996 NPU firmware 0.1111 reports this optional unsupported
+operation as -EINVAL. Normalize that one known case to -EOPNOTSUPP so the
+expected condition is not logged as a warning.
+
 Signed-off-by: liujixings <liujixings@outlook.com>
 Signed-off-by: naoki66 <naoki66@qq.com>
 ---
+--- a/drivers/net/ethernet/airoha/airoha_npu.c
++++ b/drivers/net/ethernet/airoha/airoha_npu.c
+@@ -582,6 +582,8 @@
+ 	return err;
+ }
+ 
++static bool airoha_npu_uses_mt7996_firmware(struct device *dev);
++
+ static int airoha_npu_ppe_stats_setup(struct airoha_npu *npu,
+ 				      dma_addr_t foe_stats_addr,
+ 				      u32 num_stats_entries)
+@@ -589,2 +591,7 @@
+ 	struct ppe_mbox_data *ppe_data;
+ 
++	/* MT7996 firmware 0.1111 does not implement PPE flow accounting. */
++	if (npu->version == 1111 &&
++	    airoha_npu_uses_mt7996_firmware(npu->dev))
++		return -EOPNOTSUPP;
++
+ 	ppe_data = kzalloc(sizeof(*ppe_data), GFP_ATOMIC);
+ 	if (!ppe_data)
+ 		return -ENOMEM;
 --- a/drivers/net/ethernet/airoha/airoha_ppe.c
 +++ b/drivers/net/ethernet/airoha/airoha_ppe.c
 @@ -723,6 +723,9 @@ static void airoha_ppe_foe_flow_stat_entry_reset(struct airoha_ppe *ppe,
@@ -72,7 +98,7 @@ Signed-off-by: naoki66 <naoki66@qq.com>
  					      ppe_num_stats_entries);
 -		if (err)
 -			goto error_npu_put;
-+		if (err) {
++		if (err && err != -EOPNOTSUPP) {
 +			dev_warn(eth->dev,
 +				 "PPE flow stats unavailable: %d\n", err);
 +			err = 0;
