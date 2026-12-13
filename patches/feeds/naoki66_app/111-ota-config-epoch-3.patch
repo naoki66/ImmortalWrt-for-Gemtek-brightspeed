@@ -1,7 +1,0 @@
-diff --git a/luci-app-naoki66-ota/root/etc/naoki66-ota-config-epoch b/luci-app-naoki66-ota/root/etc/naoki66-ota-config-epoch
-index d00491f..00750ed 100644
---- a/luci-app-naoki66-ota/root/etc/naoki66-ota-config-epoch
-+++ b/luci-app-naoki66-ota/root/etc/naoki66-ota-config-epoch
-@@ -1 +1 @@
--1
-+3

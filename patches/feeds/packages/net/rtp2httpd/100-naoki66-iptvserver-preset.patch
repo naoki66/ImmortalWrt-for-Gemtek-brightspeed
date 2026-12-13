@@ -1,0 +1,40 @@
+diff --git a/net/rtp2httpd/Makefile b/net/rtp2httpd/Makefile
+index 51d69c1eb..ec70dfad9 100644
+--- a/net/rtp2httpd/Makefile
++++ b/net/rtp2httpd/Makefile
+@@ -6,7 +6,8 @@ include $(TOPDIR)/rules.mk
+ 
+ PKG_NAME:=rtp2httpd
+ PKG_VERSION:=3.17.2
+-PKG_RELEASE:=1
++# naoki66-iptvserver: preset package
++PKG_RELEASE:=2
+ 
+ PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
+ PKG_SOURCE_URL:=https://codeload.github.com/stackia/rtp2httpd/tar.gz/v$(PKG_VERSION)?
+diff --git a/net/rtp2httpd/files/rtp2httpd.config b/net/rtp2httpd/files/rtp2httpd.config
+index 5eb9eb88d..a85881f9c 100644
+--- a/net/rtp2httpd/files/rtp2httpd.config
++++ b/net/rtp2httpd/files/rtp2httpd.config
+@@ -3,8 +3,19 @@ config instance
+ 	option 'enabled' '0'
+ 
+ 	# bind address
+-	list 'listen' '0.0.0.0:5140'
+-	list 'listen' '[::]:5140'
++	# naoki66-iptvserver: initial instance preset
++	list 'listen' '0.0.0.0:7088'
++	list 'listen' '[::]:7088'
++	option 'verbose' '3'
++	option 'maxclients' '20'
++	option 'noudpxy' '0'
++	option 'workers' '1'
++	option 'mcast_rejoin_interval' '0'
++	option 'buffer_pool_max_size' '16384'
++	option 'zerocopy_on_send' '1'
++	option 'player_page_path' '/player'
++	option 'status_page_path' '/status'
++	option 'external_m3u' 'file:///etc/naoki66-iptvserver/iptv.m3u'
+ 
+ 	# Increase verbosity (0 = Fatal, 1 = Error, 2 = Warn, 3 = Info, 4 = Debug)
+ 	#option verbose '1'
