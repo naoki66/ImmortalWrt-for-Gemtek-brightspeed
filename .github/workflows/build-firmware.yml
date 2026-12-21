@@ -10,6 +10,7 @@ on:
         type: choice
         options:
           - 1710.config
+          - 1710-lean.config
           - 1710-ap.config
           - 2010.config
       release_type:
@@ -66,6 +67,7 @@ jobs:
           echo "version_code=$version_code" >> $GITHUB_OUTPUT
           case '${{ inputs.config_seed }}' in
             1710.config) device_model=XR1710G ;;
+            1710-lean.config) device_model=XR1710G ;;
             1710-ap.config) device_model=XR1710G-AP ;;
             2010.config) device_model=XG2010G ;;
             *) echo "Unsupported config seed: ${{ inputs.config_seed }}" >&2; exit 1 ;;

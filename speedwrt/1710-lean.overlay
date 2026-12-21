@@ -1,0 +1,135 @@
+# speedwrt lean overlay for Gemtek/Brightspeed XR1710G (router edition).
+#
+# Applied on top of upstream 1710.config by speedwrt/gen-lean-config.sh to
+# produce /1710-lean.config. Last assignment wins. Upstream 1710.config stays
+# untouched so syncs with naoki66 never conflict; after a sync, re-run the
+# generator and commit the regenerated 1710-lean.config.
+#
+# Target stays CONFIG_TARGET_airoha_an7581_DEVICE_gemtek_xr1710g=y
+# (stock U-Boot + chainloader layout). Never select the -ubi variant.
+#
+# PUBLIC REPO: no passwords, keys, IPs or other personal data in this file.
+# Every luci-i18n-*-zh-cn package is also unset by the generator.
+
+# --- proxy / tunnel / remote access (handled elsewhere in the homelab) ---
+# CONFIG_PACKAGE_luci-app-openclash is not set
+# CONFIG_PACKAGE_ruby is not set
+# CONFIG_PACKAGE_ruby-bigdecimal is not set
+# CONFIG_PACKAGE_ruby-date is not set
+# CONFIG_PACKAGE_ruby-digest is not set
+# CONFIG_PACKAGE_ruby-enc is not set
+# CONFIG_PACKAGE_ruby-pstore is not set
+# CONFIG_PACKAGE_ruby-psych is not set
+# CONFIG_PACKAGE_ruby-stringio is not set
+# CONFIG_PACKAGE_ruby-yaml is not set
+# CONFIG_PACKAGE_v2ray-geoip is not set
+# CONFIG_PACKAGE_v2ray-geosite is not set
+# CONFIG_PACKAGE_naoki66-proxy-preserve is not set
+# CONFIG_PACKAGE_honk is not set
+# CONFIG_PACKAGE_luci-app-honk is not set
+# CONFIG_PACKAGE_luci-app-easytier is not set
+# CONFIG_PACKAGE_easytier is not set
+# CONFIG_PACKAGE_luci-app-zerotier is not set
+# CONFIG_PACKAGE_zerotier is not set
+# CONFIG_PACKAGE_3proxy is not set
+# CONFIG_PACKAGE_luci-app-ttyd is not set
+# CONFIG_PACKAGE_ttyd is not set
+
+# --- vendor OTA (would replace this build with the upstream release) ---
+# CONFIG_PACKAGE_luci-app-naoki66-ota is not set
+
+# --- DDNS / notifications / China-specific defaults ---
+# CONFIG_PACKAGE_luci-app-ddns is not set
+# CONFIG_PACKAGE_ddns-scripts is not set
+# CONFIG_PACKAGE_ddns-scripts-aliyun is not set
+# CONFIG_PACKAGE_ddns-scripts-cloudflare is not set
+# CONFIG_PACKAGE_ddns-scripts-dnspod is not set
+# CONFIG_PACKAGE_ddns-scripts-services is not set
+# CONFIG_PACKAGE_luci-app-wechatpush is not set
+# CONFIG_PACKAGE_default-settings-chn is not set
+
+# --- niche services ---
+# CONFIG_PACKAGE_luci-app-ac-agent is not set
+# CONFIG_PACKAGE_ac-agent is not set
+# CONFIG_PACKAGE_luci-app-naoki66-iptvserver is not set
+# CONFIG_PACKAGE_rtp2httpd is not set
+# CONFIG_PACKAGE_igmpproxy is not set
+# CONFIG_PACKAGE_luci-app-device-gateway is not set
+# CONFIG_PACKAGE_luci-app-pbr is not set
+# CONFIG_PACKAGE_pbr is not set
+# CONFIG_PACKAGE_luci-app-timewol is not set
+# CONFIG_PACKAGE_luci-app-wol is not set
+# CONFIG_PACKAGE_etherwake is not set
+# CONFIG_PACKAGE_luci-app-wifischedule is not set
+# CONFIG_PACKAGE_wifischedule is not set
+# CONFIG_PACKAGE_luci-app-autoreboot is not set
+# CONFIG_PACKAGE_luci-app-arpbind is not set
+# CONFIG_PACKAGE_arp-scan is not set
+# CONFIG_PACKAGE_arp-scan-database is not set
+# CONFIG_PACKAGE_knot-resolver_dnstap is not set
+# CONFIG_PACKAGE_sqlite3-cli is not set
+# CONFIG_PACKAGE_block-mount is not set
+# CONFIG_PACKAGE_luci-app-upnp is not set
+# CONFIG_PACKAGE_miniupnpd-nftables is not set
+# CONFIG_PACKAGE_nlbwmon is not set
+# CONFIG_PACKAGE_luci-app-nlbwmon is not set
+# CONFIG_PACKAGE_luci-app-naoki66-netmode is not set
+
+# --- English-only LuCI (stops luci.mk auto-selecting luci-i18n-*-zh-cn) ---
+# CONFIG_LUCI_LANG_zh_Hans is not set
+
+# --- APK package-creation tools: only defaulted for naoki66-proxy-preserve ---
+# CONFIG_APK_FULL is not set
+
+# --- theme: stock Bootstrap only ---
+# CONFIG_PACKAGE_luci-theme-naoki66 is not set
+# CONFIG_PACKAGE_luci-theme-argon is not set
+CONFIG_PACKAGE_luci-theme-bootstrap=y
+
+# --- explicit keeps (already in 1710.config; pinned so upstream drift is visible) ---
+CONFIG_PACKAGE_wpad-mesh-mbedtls=y
+# EIP93 crypto engine: kmod-crypto-hw-eip93 and kmod-crypto-hw-airoha-eip93 are
+# CONFLICTS-paired and ship the same crypto-hw-eip93.ko on kernel 6.18. Keep
+# upstream's choice (generic package on, Airoha duplicate off).
+CONFIG_PACKAGE_kmod-crypto-hw-eip93=y
+# CONFIG_PACKAGE_kmod-crypto-hw-airoha-eip93 is not set
+CONFIG_PACKAGE_airoha-en7581-mt7996-npu-firmware=y
+CONFIG_PACKAGE_airoha-en7581-npu-firmware=y
+CONFIG_PACKAGE_airoha-an7581-mt7996-board=y
+# luci-app-naoki66-overview / -fancontrol lived in naoki66's private feed; upstream
+# (995de509) switched naoki66_app to the public naoki66/luci-app-airoha feed, which
+# ships these public equivalents instead (status/NPU page + fan control).
+CONFIG_PACKAGE_luci-app-airoha-npu=y
+CONFIG_PACKAGE_luci-app-airoha-fancontrol=y
+CONFIG_PACKAGE_luci-app-mlo=y
+CONFIG_PACKAGE_luci-app-watchcat=y
+CONFIG_PACKAGE_watchcat=y
+CONFIG_PACKAGE_wireguard-tools=y
+CONFIG_PACKAGE_kmod-wireguard=y
+CONFIG_PACKAGE_luci-proto-wireguard=y
+CONFIG_PACKAGE_dnsmasq-full=y
+CONFIG_PACKAGE_firewall4=y
+CONFIG_PACKAGE_nftables-json=y
+CONFIG_PACKAGE_ppp=y
+CONFIG_PACKAGE_ppp-mod-pppoe=y
+CONFIG_PACKAGE_pppoe-discovery=y
+CONFIG_PACKAGE_odhcp6c=y
+CONFIG_PACKAGE_odhcpd-ipv6only=y
+CONFIG_PACKAGE_ethtool-full=y
+CONFIG_PACKAGE_curl=y
+CONFIG_PACKAGE_tcpdump=y
+CONFIG_PACKAGE_ip-full=y
+
+# --- additions ---
+CONFIG_PACKAGE_htop=y
+# Prometheus node exporter (lua), scraped on :9100.
+CONFIG_PACKAGE_prometheus-node-exporter-lua=y
+# Base package already ships: cpu conntrack entropy filefd loadavg meminfo netclass netdev selinux time uname
+CONFIG_PACKAGE_prometheus-node-exporter-lua-openwrt=y
+CONFIG_PACKAGE_prometheus-node-exporter-lua-netstat=y
+CONFIG_PACKAGE_prometheus-node-exporter-lua-nat_traffic=y
+CONFIG_PACKAGE_prometheus-node-exporter-lua-wifi=y
+CONFIG_PACKAGE_prometheus-node-exporter-lua-wifi_stations=y
+CONFIG_PACKAGE_prometheus-node-exporter-lua-hwmon=y
+CONFIG_PACKAGE_prometheus-node-exporter-lua-thermal=y
+CONFIG_PACKAGE_prometheus-node-exporter-lua-snmp6=y

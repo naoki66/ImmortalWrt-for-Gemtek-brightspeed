@@ -14,6 +14,9 @@ permissions:
 
 jobs:
   sync-upstream:
+    # speedwrt fork: disabled. This job needs naoki66's self-hosted runner and
+    # pushes to a `main` branch this fork does not have; it only runs upstream.
+    if: github.repository == 'naoki66/ImmortalWrt-for-Gemtek-brightspeed'
     # Self-hosted runner on alex@<internal-host>: GitHub-hosted minutes for this
     # private repo are exhausted, self-hosted runners are not metered.
     runs-on: [self-hosted, linux, x64]
