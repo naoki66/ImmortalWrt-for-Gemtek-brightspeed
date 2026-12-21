@@ -94,6 +94,10 @@ jobs:
         run: FEED_PATCHES_STRICT=1 bash scripts/apply-feed-patches.sh
 
       - name: Verify AP defaults and OTA isolation
+        # speedwrt: AP edition only. These tests need luci-app-naoki66-ota and the
+        # test-*.js files from naoki66's private feed, which the public
+        # luci-app-airoha feed (upstream 995de509) does not ship.
+        if: inputs.config_seed == '1710-ap.config'
         run: |
           python3 scripts/tests/test-ap-config.py
           python3 scripts/tests/test-ap-ota.py feeds/naoki66_app
