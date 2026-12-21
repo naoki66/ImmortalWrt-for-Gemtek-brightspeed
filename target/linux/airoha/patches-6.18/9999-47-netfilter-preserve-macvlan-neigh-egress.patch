@@ -1,0 +1,38 @@
+Subject: [PATCH] netfilter: preserve routed macvlan egress for NEIGH over VLAN
+
+The Airoha macvlan forward-path extension walks past the upper device.
+On a macvlan over an 802.1Q interface the first encapsulation device
+becomes outdev. For software neighbour transmit the header builder takes
+the source address from this lower device, unlike DIRECT which stores
+the explicit source address. Keep the macvlan for neighbour transmit
+only. Leave reverse ingress matching, VLAN metadata and PPE paths alone.
+
+---
+--- a/net/netfilter/nf_flow_table_path.c
++++ b/net/netfilter/nf_flow_table_path.c
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ #include <linux/kernel.h>
++#include <linux/if_vlan.h>
+ #include <linux/module.h>
+ #include <linux/init.h>
+ #include <linux/netlink.h>
+@@ -365,7 +366,17 @@
+ 	if (!nft_flowtable_find_dev(info.indev, ft))
+ 		return -ENOENT;
+ 
+-	if (info.outdev)
++	/* A macvlan over a VLAN resolves to the lower VLAN for offload.
++	 * NEIGH builds its Ethernet header from the output device, so use
++	 * the routed macvlan there. DIRECT already carries h_source and
++	 * must keep the resolved device for the hardware path.
++	 */
++	if (route->tuple[dir].xmit_type == FLOW_OFFLOAD_XMIT_NEIGH &&
++	    info.xmit_type != FLOW_OFFLOAD_XMIT_DIRECT &&
++	    netif_is_macvlan(dst->dev) && info.outdev &&
++	    is_vlan_dev(info.outdev))
++		route->tuple[dir].out.ifindex = dst->dev->ifindex;
++	else if (info.outdev)
+ 		route->tuple[dir].out.ifindex = info.outdev->ifindex;
+ 
+ 	route->tuple[!dir].in.ifindex = info.indev->ifindex;
