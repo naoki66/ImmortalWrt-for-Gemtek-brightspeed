@@ -5,6 +5,16 @@
 
 [ "$(board_name)" = "gemtek,xr1710g" ] || exit 0
 
+# Keep restored settings after a sysupgrade (see 03_wireless). The hotplug
+# fallback can run this before 03_wireless, or after 99-default-settings has
+# created imm_init on a fresh install; the marker covers the second case.
+if uci -q get system.@imm_init[0] >/dev/null 2>&1 &&
+   [ ! -e /etc/.xr1710g-wifi-fresh ] &&
+   uci -q get wireless.radio0 >/dev/null 2>&1; then
+	exit 0
+fi
+touch /etc/.xr1710g-wifi-fresh
+
 config_load wireless
 
 changed=0

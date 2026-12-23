@@ -24,6 +24,19 @@ gemtek,w1700k-ubi)
 		exit 0
 	fi
 
+	# uci-defaults run again after every sysupgrade. 99-default-settings creates
+	# system.imm_init on the first boot, so finding it here means the settings
+	# were restored: keep the configured channel, width, power and beamforming.
+	# The marker tells 17-xr1710g-wifi-defaults that this is a fresh install. It
+	# is in /etc so an interrupted first boot still gets its defaults on the next
+	# one; a sysupgrade does not keep it.
+	if uci -q get system.@imm_init[0] >/dev/null 2>&1 &&
+	   [ ! -e /etc/.xr1710g-wifi-fresh ] &&
+	   uci -q get wireless.radio0 >/dev/null 2>&1; then
+		exit 0
+	fi
+	touch /etc/.xr1710g-wifi-fresh
+
 	for i in $(seq 1 20); do
 		[ -d /sys/class/ieee80211/phy0 ] && break
 		sleep 1
