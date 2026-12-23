@@ -8,8 +8,11 @@ forcedelay="$(uci -q get watchcat.@watchcat[0].forcedelay)"
 
 stock_config=0
 if [ "$mode" = 'ping_reboot' ] && [ "$period" = '6h' ] && [ "$forcedelay" = '30' ]; then
+	# 223.5.5.5 is what this script wrote on an earlier boot. A sysupgrade
+	# restores it but not the disabled rc.d link, so it still counts as stock;
+	# otherwise the second flash would silently enable ping_reboot.
 	case "$pinghosts" in
-		''|8.8.8.8)
+		''|8.8.8.8|223.5.5.5)
 			stock_config=1
 			;;
 	esac
