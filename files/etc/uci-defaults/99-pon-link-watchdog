@@ -6,6 +6,13 @@
 
 CRON_LINE='*/2 * * * * /usr/sbin/pon-link-watchdog'
 
+# The XR1710G has no PON port: drop an entry left by an earlier image.
+if [ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = 'gemtek,xr1710g' ]; then
+	[ -f /etc/crontabs/root ] &&
+		sed -i '\#/usr/sbin/pon-link-watchdog#d' /etc/crontabs/root
+	exit 0
+fi
+
 mkdir -p /etc/crontabs
 touch /etc/crontabs/root
 
