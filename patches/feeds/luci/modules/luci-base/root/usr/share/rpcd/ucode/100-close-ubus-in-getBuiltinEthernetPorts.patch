@@ -1,0 +1,15 @@
+Subject: luci-base: close the ubus connection in getBuiltinEthernetPorts
+
+Each call opened a connection that was never closed explicitly.
+
+--- a/modules/luci-base/root/usr/share/rpcd/ucode/luci
++++ b/modules/luci-base/root/usr/share/rpcd/ucode/luci
+@@ -658,6 +658,8 @@
+ 				}
+ 			}
+ 
++			ubus.disconnect();
++
+ 			return { result: ports };
+ 		}
+ 	},

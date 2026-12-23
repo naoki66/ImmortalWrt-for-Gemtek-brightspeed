@@ -1,0 +1,65 @@
+From a9da762336971a575a5f9a990a5358225ec7f7c7 Mon Sep 17 00:00:00 2001
+From: Shelly Jiang <3028184062@qq.com>
+Date: Tue, 22 Dec 2026 09:22:21 +0000
+Subject: [PATCH] luci-app-firewall: escape host names in firewall rule
+ tooltips
+
+The "src_mac" hint of a forwarding or traffic rule carries the host name of
+the matching DHCP client. The name ends up in the data-tooltip attribute of
+the rule summary, and fwtool.fmt() renders the summary with
+E('span', {}, tokens.join('')), i.e. through innerHTML. A host name that
+contains a double quote therefore closes the attribute and injects arbitrary
+markup into the firewall page.
+
+Any user who is able to set a DHCP client name (a guest network, a rogue
+device, an ISP supplied CPE) can store script in the LuCI admin UI of every
+other admin who opens the firewall overview.
+
+Escape the host name with LuCI's %h formatter (String.prototype.format /
+html_esc) before it is put into the hint, so it can no longer break out of
+the attribute.
+
+The escaping is done at the call site and not inside fwtool.fmt(): fmt()
+mixes literal template markup and substituted values in one token stream, so
+escaping there would corrupt the formatter.
+
+Signed-off-by: Shelly Jiang <3028184062@qq.com>
+---
+ .../htdocs/luci-static/resources/view/firewall/forwards.js  | 6 +++++-
+ .../htdocs/luci-static/resources/view/firewall/rules.js     | 6 +++++-
+ 2 files changed, 10 insertions(+), 2 deletions(-)
+
+diff --git a/applications/luci-app-firewall/htdocs/luci-static/resources/view/firewall/forwards.js b/applications/luci-app-firewall/htdocs/luci-static/resources/view/firewall/forwards.js
+index 59850b21df..47e848adeb 100644
+--- a/applications/luci-app-firewall/htdocs/luci-static/resources/view/firewall/forwards.js
++++ b/applications/luci-app-firewall/htdocs/luci-static/resources/view/firewall/forwards.js
+@@ -53,7 +53,11 @@ function rule_src_txt(s, hosts) {
+ 	return fwtool.fmt(_('From %{src}%{src_ip?, IP %{src_ip#%{next?, }<var%{item.inv? data-tooltip="Match IP addresses except %{item.val}."}>%{item.ival}</var>}}%{src_port?, port %{src_port#%{next?, }<var%{item.inv? data-tooltip="Match ports except %{item.val}."}>%{item.ival}</var>}}%{src_mac?, MAC %{src_mac#%{next?, }<var%{item.inv? data-tooltip="Match MACs except %{item.val}%{item.hint.name? a.k.a. %{item.hint.name}}.":%{item.hint.name? data-tooltip="%{item.hint.name}"}}>%{item.ival}</var>}}'), {
+ 		src: E('span', { 'class': 'zonebadge', 'style': fwmodel.getZoneColorStyle(z) }, [(z == '*') ? E('em', _('any zone')) : (z ? E('strong', z) : E('em', _('this device')))]),
+ 		src_ip: fwtool.map_invert(uci.get('firewall', s, 'src_ip'), 'toLowerCase'),
+-		src_mac: fwtool.map_invert(uci.get('firewall', s, 'src_mac'), 'toUpperCase').map(function(v) { return Object.assign(v, { hint: { name: hosts.getHostnameByMACAddr(v.val) } }) }),
++		src_mac: fwtool.map_invert(uci.get('firewall', s, 'src_mac'), 'toUpperCase').map(function(v) {
++			const name = hosts.getHostnameByMACAddr(v.val);
++
++			return Object.assign(v, { hint: { name: (name != null) ? '%h'.format(name) : name } });
++		}),
+ 		src_port: fwtool.map_invert(uci.get('firewall', s, 'src_port'))
+ 	});
+ }
+diff --git a/applications/luci-app-firewall/htdocs/luci-static/resources/view/firewall/rules.js b/applications/luci-app-firewall/htdocs/luci-static/resources/view/firewall/rules.js
+index 4a0adcf0cc..fdcbcbb510 100644
+--- a/applications/luci-app-firewall/htdocs/luci-static/resources/view/firewall/rules.js
++++ b/applications/luci-app-firewall/htdocs/luci-static/resources/view/firewall/rules.js
+@@ -65,7 +65,11 @@ function rule_src_txt(s, hosts) {
+ 	return fwtool.fmt(_('From %{src}%{src_device?, interface <var>%{src_device}</var>}%{src_ip?, IP %{src_ip#%{next?, }<var%{item.inv? data-tooltip="Match IP addresses except %{item.val}."}>%{item.ival}</var>}}%{src_port?, port %{src_port#%{next?, }<var%{item.inv? data-tooltip="Match ports except %{item.val}."}>%{item.ival}</var>}}%{src_mac?, MAC %{src_mac#%{next?, }<var%{item.inv? data-tooltip="Match MACs except %{item.val}%{item.hint.name? a.k.a. %{item.hint.name}}.":%{item.hint.name? data-tooltip="%{item.hint.name}"}}>%{item.ival}</var>}}'), {
+ 		src: E('span', { 'class': 'zonebadge', 'style': fwmodel.getZoneColorStyle(z) }, [(z == '*') ? E('em', _('any zone')) : (z ? E('strong', z) : E('em', _('this device')))]),
+ 		src_ip: fwtool.map_invert(uci.get('firewall', s, 'src_ip'), 'toLowerCase'),
+-		src_mac: fwtool.map_invert(uci.get('firewall', s, 'src_mac'), 'toUpperCase').map(function(v) { return Object.assign(v, { hint: { name: hosts.getHostnameByMACAddr(v.val) } }) }),
++		src_mac: fwtool.map_invert(uci.get('firewall', s, 'src_mac'), 'toUpperCase').map(function(v) {
++			const name = hosts.getHostnameByMACAddr(v.val);
++
++			return Object.assign(v, { hint: { name: (name != null) ? '%h'.format(name) : name } });
++		}),
+ 		src_port: fwtool.map_invert(uci.get('firewall', s, 'src_port')),
+ 		src_device: d
+ 	});

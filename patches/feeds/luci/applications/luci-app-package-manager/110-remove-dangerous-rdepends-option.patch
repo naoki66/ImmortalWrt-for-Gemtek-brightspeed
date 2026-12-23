@@ -1,0 +1,41 @@
+From 6c407b7a4884ca061e6e0516a2707dfec4809a9c Mon Sep 17 00:00:00 2001
+From: Eric Fahlgren <ericfahlgren@gmail.com>
+Date: Wed, 16 Dec 2026 12:51:07 -0800
+Subject: [PATCH] luci-app-package-manager: remove dangerous --rdepends option
+ from delete
+
+Do not use apk's reverse depends (--rdepends) option when deleting
+packages, as apk defaults to the desired mode of operation,
+unlike opkg.
+
+Fixes: https://github.com/openwrt/openwrt/issues/27565
+Signed-off-by: Eric Fahlgren <ericfahlgren@gmail.com>
+---
+ .../root/usr/libexec/package-manager-call                  | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/applications/luci-app-package-manager/root/usr/libexec/package-manager-call b/applications/luci-app-package-manager/root/usr/libexec/package-manager-call
+index b641483e50e..6568a62a614 100755
+--- a/applications/luci-app-package-manager/root/usr/libexec/package-manager-call
++++ b/applications/luci-app-package-manager/root/usr/libexec/package-manager-call
+@@ -44,7 +44,7 @@ case "$action" in
+ 			fi
+ 
+ 			# APK have --autoremove enabled by default and
+-			# --force-removal-of-dependent-packages as -r option
++			# --force-removal-of-dependent-packages is default behavior for apk
+ 			if [ $ipkg_bin = "apk" ]; then
+ 				while [ -n "$1" ]; do
+ 					case "$1" in
+@@ -54,7 +54,10 @@ case "$action" in
+               shift
+               ;;
+ 						--force-removal-of-dependent-packages)
+-							cmd="$cmd -r"
++							# DO NOT use --rdepends (**reverse** dependencies) here.
++							# The removal of reverse dependents means that if you
++							# remove, for example, 'libc', that all packages that
++							# depend on it will be removed.  Don't ever do that.
+ 							shift
+ 						;;
+ 						--force-overwrite)
