@@ -1,0 +1,36 @@
+Subject: [PATCH] net: pcs: airoha: keep link down on missing signal or CDR backoff
+
+When RX link is down, returning zero from the RX lock workaround
+allows airoha_pcs_get_state_usxgmii() to decode the partner word.
+If the AN registers still indicate a completed negotiation and link
+up, phylink can see carrier even though RX has not recovered.
+
+Ask the caller to report link down for this poll when SigDet sees
+no signal or a CDR retry is pending. Keep the existing AN grace
+period, retry schedule and reset sequence.
+
+--- a/drivers/net/pcs/airoha/pcs-an7581.c
++++ b/drivers/net/pcs/airoha/pcs-an7581.c
+@@ -3598,9 +3598,11 @@
+ 		return 0;
+ 	}
+ 
+-	/* Validate if this is consistent with RX SigDet module */
++	/* Keep stale in-band link words from reporting link up while RX
++	 * has no signal or CDR recovery is deferred.
++	 */
+ 	if (!an7581_pcs_have_rx_signal(priv, index))
+-		return 0;
++		return -EAGAIN;
+ 
+ 	/* A PCS that reports link down while in-band AN is still running is
+ 	 * expected: the partner restarts AN after every copper renegotiation,
+@@ -3617,7 +3619,7 @@
+ 
+ 	/* Give the CDR time to lock after a reset before resetting it again. */
+ 	if (time_before(jiffies, priv->rxlock_next[index]))
+-		return 0;
++		return -EAGAIN;
+ 
+ 	/* If PCS is down but RX SigDet module detected signal,
+ 	 * trigger CDR reset.
