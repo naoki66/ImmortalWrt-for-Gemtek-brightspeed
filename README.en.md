@@ -199,6 +199,8 @@ Other sources:
 
 ## Support
 
-If this firmware is useful to you, you can buy the author a coffee.
+This firmware is open source, free, and ad-free. All features are developed and maintained by naoki66 in his spare time. If it makes your device better to use, donations of any amount are welcome. ❤️ Your support is the biggest motivation for continued device support and updates 🙏.
 
-<img src="c6ea388c976395326514814f80d512d5.png" alt="WeChat donation QR code" width="300">
+| Alipay | WeChat |
+|:------:|:------:|
+| <img src="sponsor-alipay.png" alt="Alipay donation QR code" width="260"> | <img src="sponsor-wechat.png" alt="WeChat donation QR code" width="260"> |
