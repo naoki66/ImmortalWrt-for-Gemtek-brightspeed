@@ -1790,6 +1790,21 @@ index 87a7ac99..737f495c 100644
  #include "../mt76_connac_mcu.h"
 
  /* the largest len field of a command header that WA takes */
+diff --git a/mt7996/mmio.c b/mt7996/mmio.c
+--- a/mt7996/mmio.c
++++ b/mt7996/mmio.c
+@@ -879,6 +879,11 @@ struct mt7996_dev *mt7996_mmio_probe(struct device *pd
+ 	struct mt76_dev *mdev;
+ 	int ret;
+ 
++	/* mt76_dev is the private area of the hw and the driver data of the
++	 * device, and debugfs reads the latter back as a struct mt7996_dev
++	 */
++	BUILD_BUG_ON(offsetof(struct mt7996_dev, mt76));
++
+ 	mdev = mt76_alloc_device(pdev, sizeof(*dev), &mt7996_ops, &drv_ops);
+ 	if (!mdev)
+ 		return ERR_PTR(-ENOMEM);
 diff --git a/mt7996/mt7996.h b/mt7996/mt7996.h
 index f1f9e066..a216ad81 100644
 --- a/mt7996/mt7996.h
@@ -1860,7 +1875,7 @@ index f1f9e066..a216ad81 100644
  	u32 rxfilter;
  	u32 rts_thresh;
  	u64 omac_mask;
-@@ -677,7 +709,31 @@ struct mt7996_phy {
+@@ -677,7 +709,30 @@ struct mt7996_phy {
  	bool fw_offchannel;
  };
 
@@ -1888,16 +1903,16 @@ index f1f9e066..a216ad81 100644
 +};
 +
  struct mt7996_dev {
-+	struct mt7996_thermal_adc_debug thermal_adc_debug;
  	union { /* must be first */
  		struct mt76_dev mt76;
  		struct mt76_phy mphy;
-@@ -689,6 +745,8 @@ struct mt7996_dev {
+@@ -689,6 +744,9 @@ struct mt7996_dev {
  	struct mac_address radio_addrs[MT7996_MAX_RADIOS];
 
  	struct mt7996_hif *hif2;
 +	int irq;
 +	int hif2_irq;
++	struct mt7996_thermal_adc_debug thermal_adc_debug;
  	struct mt7996_reg_desc reg;
  	u8 q_id[MT7996_MAX_QUEUE];
  	u32 q_int_mask[MT7996_MAX_QUEUE];
