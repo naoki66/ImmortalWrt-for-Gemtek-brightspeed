@@ -1,4 +1,12 @@
 #!/bin/sh
+# Put the wireless ports of the bridges into the fw4 hardware flowtable.
+#
+# fw4 resolves the members of a bridge when it loads. hostapd adds its netdev to
+# the bridge once the radio is set up, which is no hotplug event and can be many
+# seconds after the "add" event of the netdev, for example after an ACS scan.
+#
+# Wait for the ports to join, then reload if the flowtable lacks one of them.
+# A reload creates no netdev, so it cannot trigger itself.
 
 # Pure AP forwarding is maintained by bridger/TC, without firewall flowtables.
 if [ "$(cat /usr/share/naoki66-firmware/variant 2>/dev/null)" = 'ap' ] &&
@@ -14,27 +22,77 @@ esac
 dev_name="${DEVICE:-$INTERFACE}"
 
 case "$dev_name" in
-	phy*|ap*)
-		lock_file=/var/run/fw_reload.lock
-		pending_file=/var/run/fw_reload.pending
-		token="$$:$dev_name"
-
-		# Netifd emits one event per VIF. Let only the newest event in a
-		# burst perform the reload after the interfaces have settled.
-		printf '%s\n' "$token" > "$pending_file"
-
-		(
-			sleep 2
-
-			lock "$lock_file" || exit 0
-			trap 'lock -u "$lock_file"' EXIT
-
-			[ "$(cat "$pending_file" 2>/dev/null)" = "$token" ] || exit 0
-			[ -x /etc/init.d/firewall ] || exit 0
-
-			logger -t wifi-fix "Reload firewall for $dev_name"
-
-			/etc/init.d/firewall reload
-		) &
-		;;
+	*.sta*) exit 0 ;;
+	phy*-ap*|ap*) ;;
+	*) exit 0 ;;
 esac
+
+[ "$(uci -q get firewall.@defaults[0].flow_offloading)" = 1 ] || exit 0
+
+lock_file=/var/run/fw_reload.lock
+pending_file=/var/run/fw_reload.pending
+token="$$:$dev_name"
+# an ACS scan takes some 10 s, a radar check (CAC) 60 s
+timeout=120
+
+# all AP netdevs, without the ports of 4-address stations
+ap_devices() {
+	local path name
+
+	for path in /sys/class/net/phy*-ap* /sys/class/net/ap*; do
+		[ -e "$path" ] || continue
+		name="${path##*/}"
+		case "$name" in *.sta*) continue ;; esac
+		echo "$name"
+	done
+}
+
+unbridged() {
+	local dev
+
+	for dev in $(ap_devices); do
+		[ -e "/sys/class/net/$dev/master" ] || echo "$dev"
+	done
+}
+
+missing() {
+	local table dev
+
+	table="$(nft list flowtable inet fw4 ft 2>/dev/null)"
+	for dev in $(ap_devices); do
+		case "$table" in *"\"$dev\""*) ;; *) echo "$dev" ;; esac
+	done
+}
+
+superseded() {
+	[ "$(cat "$pending_file" 2>/dev/null)" != "$token" ]
+}
+
+# One event arrives per VIF. Only the newest one does the work.
+printf '%s\n' "$token" > "$pending_file"
+
+(
+	waited=0
+	while :; do
+		sleep 2
+		waited=$((waited + 2))
+		superseded && exit 0
+		[ -z "$(unbridged)" ] && break
+		[ "$waited" -ge "$timeout" ] && break
+	done
+
+	lock "$lock_file" || exit 0
+	trap 'lock -u "$lock_file"' EXIT
+
+	superseded && exit 0
+	[ -x /etc/init.d/firewall ] || exit 0
+
+	absent="$(missing | tr '\n' ' ')"
+	[ -n "$absent" ] || exit 0
+
+	logger -t wifi-fix "Reload firewall, flowtable lacks: $absent(waited ${waited}s)"
+	/etc/init.d/firewall reload
+
+	absent="$(missing | tr '\n' ' ')"
+	[ -z "$absent" ] || logger -p daemon.warn -t wifi-fix "Flowtable still lacks: $absent"
+) &
