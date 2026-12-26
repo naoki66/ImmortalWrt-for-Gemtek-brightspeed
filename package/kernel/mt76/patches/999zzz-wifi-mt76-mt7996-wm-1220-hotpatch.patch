@@ -1,0 +1,267 @@
+From: misaki-qwq <56309699+misaki-qwq@users.noreply.github.com>
+Subject: [PATCH] wifi: mt76: mt7996: apply post-RDY WM RAM hotpatch for EHT/HE MURU fall-through (#1220)
+
+On MT7996 WM firmware 20260721003035, muruAddStaRec() case MODE_EHT_MU
+(0xe00fd7a8..0xe00fd7cd) is missing a break statement and falls through
+into MODE_HE_MU and MODE_VHT, polluting EHT STAs' prRuStaRec->u2MuCap
+with 0x0023 instead of 0x0020 and stalling eBF when an HE client is
+associated on the same band (openwrt/mt76#1220).
+
+Because FW_SCATTER writes ciphertext to CRAM0 and ROM/PDA decrypts CRAM0
+in-place only after FW_START, apply the 10-word in-place RV32IMC break
+hotpatch immediately after mt7996_firmware_state(FW_STATE_RDY) succeeds
+inside mt7996_load_firmware(), before NPU/wiphy registration or any STA
+association. Strictly gated on is_mt7996(), chip_id == 0x16, fw_ver ==
+"____000000", build_date == "20260721003035", full 10-word read-only
+pre-check, and per-word readback with automatic rollback.
+
+Link: https://github.com/openwrt/mt76/issues/1220
+Signed-off-by: misaki-qwq <56309699+misaki-qwq@users.noreply.github.com>
+---
+--- a/mt7996/mcu.c
++++ b/mt7996/mcu.c
+@@ -3,6 +3,7 @@
+  * Copyright (C) 2022 MediaTek Inc.
+  */
+ 
++#include <linux/delay.h>
+ #include <linux/firmware.h>
+ #include <linux/fs.h>
+ #include <linux/of.h>
+@@ -8654,8 +8655,168 @@
+ 	return mt76_connac_mcu_start_firmware(&dev->mt76, override, option);
+ }
+ 
++static unsigned int wm_hotpatch_mask = 0x1;
++module_param(wm_hotpatch_mask, uint, 0644);
++MODULE_PARM_DESC(wm_hotpatch_mask,
++		 "Post-RDY WM RAM hotpatch bitmask (BIT0=#1220 EHT/HE MU, 0=off)");
++
++struct mt7996_wm_patch_word {
++	u32 addr;
++	u32 orig;
++	u32 patched;
++};
++
++struct mt7996_wm_patch_group {
++	const char *name;
++	u32 bit;
++	const struct mt7996_wm_patch_word *words;
++	size_t n_words;
++};
++
++/*
++ * openwrt/mt76#1220: muruAddStaRec() case MODE_EHT_MU (0xe00fd7a8..0xe00fd7cd)
++ * In-place 38-byte RV32IMC rewrite adding missing break (c.j 0xe00fd702) so
++ * EHT STAs do not fall through into HE/VHT DL MU queues and stall eBF.
++ */
++static const struct mt7996_wm_patch_word mt7996_wm_patch_1220[] = {
++	{ 0xe00fd7a8, 0x0029c803, 0x47014581 },
++	{ 0xe00fd7ac, 0x00080763, 0xc8034781 },
++	{ 0xe00fd7b0, 0x02000793, 0x05630029 },
++	{ 0xe00fd7b4, 0x17234805, 0x07930008 },
++	{ 0xe00fd7b8, 0xc68300f4, 0x48050200 },
++	{ 0xe00fd7bc, 0xca810039, 0x0039c683 },
++	{ 0xe00fd7c0, 0x00e41783, 0xe793c299 },
++	{ 0xe00fd7c4, 0xe7934685, 0x17230807 },
++	{ 0xe00fd7c8, 0x17230807, 0x478100f4 },
++	{ 0xe00fd7cc, 0xc58300f4, 0xc583bf1d },
++};
++
++static const struct mt7996_wm_patch_group mt7996_wm_patch_groups[] = {
++	{
++		.name = "mt76#1220-eht-muru-break",
++		.bit = BIT(0),
++		.words = mt7996_wm_patch_1220,
++		.n_words = ARRAY_SIZE(mt7996_wm_patch_1220),
++	},
++};
++
++static void mt7996_mcu_drain_fwdl_queue(struct mt7996_dev *dev)
++{
++	struct mt76_queue *q = dev->mt76.q_mcu[MT_MCUQ_FWDL];
++	unsigned long end = jiffies + msecs_to_jiffies(200);
++
++	if (!q)
++		return;
++
++	do {
++		mt76_queue_tx_cleanup(dev, q, false);
++		if (!READ_ONCE(q->queued))
++			return;
++		usleep_range(1000, 2000);
++	} while (time_before(jiffies, end));
++
++	dev_warn(dev->mt76.dev,
++		 "FWDL queue still has %d queued descriptors before WM hotpatch\n",
++		 READ_ONCE(q->queued));
++}
++
++static int
++mt7996_mcu_apply_wm_patch_group(struct mt7996_dev *dev,
++				const struct mt7996_wm_patch_group *grp)
++{
++	unsigned long end = jiffies + msecs_to_jiffies(50);
++	size_t i;
++	u32 val;
++
++	if (!grp->n_words)
++		return 0;
++
++	for (i = 0; i < grp->n_words; i++) {
++		if (grp->words[i].addr & 3) {
++			dev_err(dev->mt76.dev,
++				"WM hotpatch '%s': unaligned addr 0x%08x\n",
++				grp->name, grp->words[i].addr);
++			return -EINVAL;
++		}
++	}
++
++	/* Allow decrypted CRAM0 words to settle after FW_STATE_RDY */
++	do {
++		val = mt76_rr(dev, grp->words[0].addr);
++		if (val == grp->words[0].orig)
++			break;
++		usleep_range(500, 1000);
++	} while (time_before(jiffies, end));
++
++	/* Phase A: strict read-only pre-check across all words before any write */
++	for (i = 0; i < grp->n_words; i++) {
++		const struct mt7996_wm_patch_word *w = &grp->words[i];
++
++		val = mt76_rr(dev, w->addr);
++		if (val != w->orig) {
++			dev_warn(dev->mt76.dev,
++				 "WM hotpatch '%s' skipped: word[%zu] @ 0x%08x = 0x%08x (expected 0x%08x)\n",
++				 grp->name, i, w->addr, val, w->orig);
++			return -EINVAL;
++		}
++	}
++
++	/* Phase B: atomic commit + readback verification with rollback on failure */
++	for (i = 0; i < grp->n_words; i++) {
++		const struct mt7996_wm_patch_word *w = &grp->words[i];
++
++		mt76_wr(dev, w->addr, w->patched);
++		val = mt76_rr(dev, w->addr);
++		if (val != w->patched) {
++			dev_err(dev->mt76.dev,
++				"WM hotpatch '%s' readback mismatch @ 0x%08x: got 0x%08x (expected 0x%08x), rolling back\n",
++				grp->name, w->addr, val, w->patched);
++			do {
++				mt76_wr(dev, grp->words[i].addr,
++					grp->words[i].orig);
++			} while (i--);
++			return -EIO;
++		}
++	}
++
++	dev_info(dev->mt76.dev, "Applied WM hotpatch '%s' (%zu words)\n",
++		 grp->name, grp->n_words);
++	return 0;
++}
++
++static void
++mt7996_mcu_apply_wm_hotpatch(struct mt7996_dev *dev,
++			     const struct mt7996_fw_trailer *hdr)
++{
++	size_t i;
++
++	if (!wm_hotpatch_mask || !is_mt7996(&dev->mt76))
++		return;
++
++	if (hdr->chip_id != 0x16 ||
++	    memcmp(hdr->fw_ver, "____000000", 10) ||
++	    memcmp(hdr->build_date, "20260721003035", 14)) {
++		dev_info(dev->mt76.dev,
++			 "Skipping WM hotpatch for chip 0x%02x fw %.10s build %.15s\n",
++			 hdr->chip_id, hdr->fw_ver, hdr->build_date);
++		return;
++	}
++
++	mt7996_mcu_drain_fwdl_queue(dev);
++
++	for (i = 0; i < ARRAY_SIZE(mt7996_wm_patch_groups); i++) {
++		const struct mt7996_wm_patch_group *grp = &mt7996_wm_patch_groups[i];
++
++		if (!(wm_hotpatch_mask & grp->bit))
++			continue;
++
++		mt7996_mcu_apply_wm_patch_group(dev, grp);
++	}
++}
++
+ static int __mt7996_load_ram(struct mt7996_dev *dev, const char *fw_type,
+-			     const char *fw_file, enum mt7996_ram_type ram_type)
++			     const char *fw_file, enum mt7996_ram_type ram_type,
++			     struct mt7996_fw_trailer *hdr_out)
+ {
+ 	const struct mt7996_fw_trailer *hdr;
+ 	const struct firmware *fw;
+@@ -8675,6 +8836,9 @@
+ 	dev_info(dev->mt76.dev, "%s Firmware Version: %.10s, Build Time: %.15s\n",
+ 		 fw_type, hdr->fw_ver, hdr->build_date);
+ 
++	if (ram_type == MT7996_RAM_TYPE_WM && hdr_out)
++		*hdr_out = *hdr;
++
+ 	ret = mt7996_mcu_send_ram_firmware(dev, hdr, fw->data, ram_type);
+ 	if (ret) {
+ 		dev_err(dev->mt76.dev, "Failed to start %s firmware\n", fw_type);
+@@ -8691,12 +8855,13 @@
+ 	return ret;
+ }
+ 
+-static int mt7996_load_ram(struct mt7996_dev *dev)
++static int mt7996_load_ram(struct mt7996_dev *dev,
++			   struct mt7996_fw_trailer *wm_hdr)
+ {
+ 	int ret;
+ 
+ 	ret = __mt7996_load_ram(dev, "WM", fw_name(dev, FIRMWARE_WM),
+-				MT7996_RAM_TYPE_WM);
++				MT7996_RAM_TYPE_WM, wm_hdr);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -8704,12 +8869,12 @@
+ 		return 0;
+ 
+ 	ret = __mt7996_load_ram(dev, "DSP", fw_name(dev, FIRMWARE_DSP),
+-				MT7996_RAM_TYPE_DSP);
++				MT7996_RAM_TYPE_DSP, NULL);
+ 	if (ret)
+ 		return ret;
+ 
+ 	return __mt7996_load_ram(dev, "WA", fw_name(dev, FIRMWARE_WA),
+-				 MT7996_RAM_TYPE_WA);
++				 MT7996_RAM_TYPE_WA, NULL);
+ }
+ 
+ static int
+@@ -8747,6 +8912,7 @@
+ 
+ static int mt7996_load_firmware(struct mt7996_dev *dev)
+ {
++	struct mt7996_fw_trailer wm_hdr = {};
+ 	u8 fw_state;
+ 	int ret;
+ 
+@@ -8766,7 +8932,7 @@
+ 	if (ret)
+ 		return ret;
+ 
+-	ret = mt7996_load_ram(dev);
++	ret = mt7996_load_ram(dev, &wm_hdr);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -8776,6 +8942,8 @@
+ 		return ret;
+ 
+ 	mt76_queue_tx_cleanup(dev, dev->mt76.q_mcu[MT_MCUQ_FWDL], false);
++
++	mt7996_mcu_apply_wm_hotpatch(dev, &wm_hdr);
+ 
+ 	dev_dbg(dev->mt76.dev, "Firmware init done\n");
+ 
